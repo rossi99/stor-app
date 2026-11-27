@@ -32,9 +32,19 @@ struct ProviderButtons: View {
                 .clipShape(.capsule)
             }
             if methods.contains(.google), !BackendConfig.googleClientID.isEmpty {
-                PrimaryButton(title: "Continue with Google", fill: .storSurface, titleColor: .storInk) {
+                Button {
                     Task { await signInWithGoogle() }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image("googleG").resizable().frame(width: 20, height: 20)
+                        Text("Sign in with Google").font(.system(size: 16, weight: .medium))
+                    }
+                    .foregroundStyle(Color(red: 0.12, green: 0.12, blue: 0.12))
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .background(.white, in: .capsule)
+                    .overlay(Capsule().strokeBorder(Color(red: 0.455, green: 0.467, blue: 0.459), lineWidth: 1))
                 }
+                .buttonStyle(.plain)
             }
         }
     }

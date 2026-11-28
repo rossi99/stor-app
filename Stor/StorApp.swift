@@ -53,7 +53,8 @@ struct StorApp: App {
             .environment(\.money, appState.money)
             .animation(.easeInOut(duration: 0.3), value: appState.hasCompletedSetup)
             .animation(.easeInOut(duration: 0.3), value: appState.isAuthenticated)
-            .preferredColorScheme(.light)
+            // The sign-in screen is dark green at the top, so its status bar needs light content.
+            .preferredColorScheme(appState.isRestoring || appState.isAuthenticated ? .light : .dark)
         }
     }
 }

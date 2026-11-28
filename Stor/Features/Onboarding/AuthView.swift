@@ -12,6 +12,9 @@ struct AuthView: View {
     @State private var password = ""
     @State private var showsPrivacy = false
 
+    /// Text on the glow and green, where the app's usual greys disappear.
+    private let onGlow = Color(red: 0.98, green: 0.96, blue: 0.92)
+
     private var trimmedEmail: String { email.trimmingCharacters(in: .whitespaces) }
 
     var body: some View {
@@ -19,7 +22,8 @@ struct AuthView: View {
             Text("Stór")
                 .storDisplay(52)
                 .tracking(-0.6)
-                .foregroundStyle(Color.storInk)
+                .foregroundStyle(Color(red: 0.98, green: 0.96, blue: 0.92))
+                .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             VStack(spacing: Spacing.lg) {
@@ -40,15 +44,9 @@ struct AuthView: View {
         }
         .padding(.horizontal, Spacing.xxl)
         .padding(.bottom, Spacing.lg)
-        .background {
-            Image("WelcomeBackground")
-                .resizable()
-                .scaledToFill()
-                .ignoresSafeArea()
-        }
-        .background(Color.storBackground)
+        .background { AuthBackdrop() }
         .animation(.easeInOut(duration: 0.25), value: step)
-        .sheet(isPresented: $showsPrivacy) { PrivacyView() }
+        .sheet(isPresented: $showsPrivacy) { PrivacyView().preferredColorScheme(.light) }
     }
 
     private var choose: some View {
@@ -64,11 +62,13 @@ struct AuthView: View {
 
     private var emailStep: some View {
         VStack(spacing: Spacing.lg) {
-            AuthField(label: "Email", text: $email, keyboard: .emailAddress, content: .username)
-            PrimaryButton(title: appState.isAuthenticating ? "One moment…" : "Continue",
-                          isEnabled: trimmedEmail.contains("@") && !appState.isAuthenticating) {
+            AuthField(label: "Email", labelColor: onGlow.opacity(0.75), text: $email, keyboard: .emailAddress, content: .username)
+            let ready = trimmedEmail.contains("@") && !appState.isAuthenticating
+            PrimaryButton(title: appState.isAuthenticating ? "One moment…" : "Continue") {
                 Task { await checkEmail() }
             }
+            .disabled(!ready)
+            .opacity(ready ? 1 : 0.5)
             back(to: .choose)
         }
     }
@@ -77,18 +77,18 @@ struct AuthView: View {
         VStack(spacing: Spacing.lg) {
             Text(trimmedEmail)
                 .storText(15)
-                .foregroundStyle(Color.storSecondaryLabel)
+                .foregroundStyle(onGlow)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            AuthField(label: isNew ? "Create a password" : "Password", text: $password, isSecure: true,
+            AuthField(label: isNew ? "Create a password" : "Password", labelColor: onGlow.opacity(0.75), text: $password, isSecure: true,
                       content: isNew ? .newPassword : .password)
             if isNew {
                 Text("Use at least 8 characters.")
                     .storText(14)
-                    .foregroundStyle(Color.storSecondaryLabel)
+                    .foregroundStyle(onGlow.opacity(0.8))
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            PrimaryButton(title: appState.isAuthenticating ? "One moment…" : isNew ? "Create account" : "Sign in",
-                          isEnabled: (isNew ? password.count >= 8 : !password.isEmpty) && !appState.isAuthenticating) {
+            let ready = (isNew ? password.count >= 8 : !password.isEmpty) && !appState.isAuthenticating
+            PrimaryButton(title: appState.isAuthenticating ? "One moment…" : isNew ? "Create account" : "Sign in") {
                 Task {
                     if isNew {
                         await appState.signUp(email: trimmedEmail, password: password)
@@ -97,6 +97,8 @@ struct AuthView: View {
                     }
                 }
             }
+            .disabled(!ready)
+            .opacity(ready ? 1 : 0.5)
             back(to: .email)
         }
     }
@@ -105,7 +107,7 @@ struct AuthView: View {
         VStack(spacing: Spacing.lg) {
             Text("\(trimmedEmail) signs in with \(method == .apple ? "Apple" : "Google").")
                 .storText(15)
-                .foregroundStyle(Color.storSecondaryLabel)
+                .foregroundStyle(onGlow)
                 .frame(maxWidth: .infinity, alignment: .leading)
             providers([method])
             back(to: .email)
@@ -126,7 +128,7 @@ struct AuthView: View {
             Label("Back", systemImage: "chevron.left")
         }
         .storText(15)
-        .foregroundStyle(Color.storSecondaryLabel)
+        .foregroundStyle(onGlow)
         .frame(maxWidth: .infinity, minHeight: 44)
     }
 
@@ -148,6 +150,7 @@ struct AuthView: View {
 /// A labelled field for the accent ground, where `storBackground` reads as ink.
 struct AuthField: View {
     let label: String
+    var labelColor: Color = .storTertiaryLabel
     @Binding var text: String
     var isSecure = false
     var keyboard: UIKeyboardType = .default
@@ -158,7 +161,7 @@ struct AuthField: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.sm) {
             MonoLabel(label, size: 10.5, tracking: 0.14,
-                      color: .storTertiaryLabel)
+                      color: labelColor)
 
             HStack(spacing: Spacing.sm) {
                 Group {

@@ -22,13 +22,13 @@ struct AuthView: View {
     var body: some View {
         VStack(spacing: 0) {
             VStack(spacing: Spacing.sm) {
-                // Lit from below by the backdrop: cream fading to pale amber, with a warm halo rather than a grey shadow.
+                // Lit from below by the backdrop: cream fading to a faint warm tint, with a soft halo rather than a grey shadow.
                 Text("Stór")
                     .font(.system(size: 64, weight: .semibold, design: .serif))
                     .tracking(-0.5)
-                    .foregroundStyle(LinearGradient(colors: [onGlow, Color(red: 0.97, green: 0.84, blue: 0.60)],
+                    .foregroundStyle(LinearGradient(colors: [onGlow, Color(red: 0.96, green: 0.91, blue: 0.80)],
                                                     startPoint: .top, endPoint: .bottom))
-                    .shadow(color: Color(red: 0.96, green: 0.78, blue: 0.45).opacity(0.3), radius: 24)
+                    .shadow(color: Color(red: 0.96, green: 0.78, blue: 0.45).opacity(0.18), radius: 20)
                     .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
                     .accessibilityAddTraits(.isHeader)
                 Text("Money, together.")

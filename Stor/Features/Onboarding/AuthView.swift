@@ -21,11 +21,15 @@ struct AuthView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            // Lit from below by the backdrop's glow: cream fading to amber, with a warm halo rather than a grey shadow.
             Text("Stór")
-                .storDisplay(52)
-                .tracking(-0.6)
-                .foregroundStyle(Color(red: 0.98, green: 0.96, blue: 0.92))
-                .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
+                .font(.system(size: 64, weight: .semibold, design: .serif))
+                .tracking(-0.5)
+                .foregroundStyle(LinearGradient(colors: [onGlow, Color(red: 0.97, green: 0.84, blue: 0.60)],
+                                                startPoint: .top, endPoint: .bottom))
+                .shadow(color: Color(red: 0.96, green: 0.78, blue: 0.45).opacity(0.45), radius: 24)
+                .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
+                .accessibilityAddTraits(.isHeader)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             VStack(spacing: Spacing.lg) {

@@ -329,8 +329,12 @@ struct ModelRegressionTests {
         expect(deleteFailure == BackendError.server(500).message, "A failed deletion explains why")
         let wrong = await AppState(backend: OfflineBackend(failure: .invalidCredentials)).deleteAccount(DeletionProof(password: "x"))
         expect(wrong == "That password isn’t right.", "A wrong password is named as such")
-        let stale = await AppState(backend: OfflineBackend(failure: .invalidCredentials)).deleteAccount(DeletionProof(idToken: "t"))
-        expect(stale == "Couldn’t confirm it’s you. Try again.", "A rejected Apple or Google confirmation doesn't blame a password")
+        let stale = await AppState(backend: OfflineBackend(failure: .invalidCredentials)).deleteAccount(DeletionProof(code: "123456"))
+        expect(stale == "That code isn’t right or has expired. Ask for a new one.", "A rejected emailed code doesn't blame a password")
+        let tooSoon = await AppState(backend: OfflineBackend(failure: .tooManyAttempts)).requestDeletionCode()
+        expect(tooSoon == BackendError.tooManyAttempts.message, "Asking for a code again too soon says to wait")
+        let sent = await AppState().requestDeletionCode()
+        expect(sent == nil, "A code that goes out reports no error")
         let local = AppState()
         local.isAuthenticated = true
         let deleted = await local.deleteAccount(DeletionProof(password: "password1"))
@@ -479,10 +483,13 @@ struct ModelRegressionTests {
         let providerBody = try! JSONSerialization.jsonObject(with: bodies["POST /v1/auth/provider"]!) as! [String: Any]
         expect(apple.method == .apple && tokens.token == "apl" && providerBody["provider"] as? String == "apple"
                && providerBody["idToken"] as? String == "id-1", "Provider sign-in posts the ID token and keeps the session")
-        try! await http.deleteAccount(DeletionProof(idToken: "id-2", authorizationCode: "code-1"))
+        try! await http.requestDeletionCode()
+        expect(bodies["POST /v1/auth/account/code"] != nil && StubProtocol.last?.value(forHTTPHeaderField: "Authorization") == "Bearer apl",
+               "Asking for a code posts to the contract path with the session")
+        try! await http.deleteAccount(DeletionProof(code: "123456"))
         let providerDelete = try! JSONSerialization.jsonObject(with: bodies["DELETE /v1/auth/account"]!) as! [String: Any]
-        expect(providerDelete as? [String: String] == ["idToken": "id-2", "authorizationCode": "code-1"] && tokens.token == nil,
-               "Deletion sends the provider proof without a password")
+        expect(providerDelete as? [String: String] == ["code": "123456"] && tokens.token == nil,
+               "Deletion sends only the emailed code")
 
         expect(GoogleSignIn.challenge(for: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
                "PKCE matches RFC 7636's example")
@@ -527,6 +534,7 @@ struct OfflineBackend: StorBackend {
     func setGoalMonthly(id: String, monthly: Double) async throws { throw failure }
     func signOut() async throws { throw failure }
     func restoreSession() async throws -> AuthSession? { throw failure }
+    func requestDeletionCode() async throws { throw failure }
     func deleteAccount(_ proof: DeletionProof) async throws { throw failure }
     func createGoal(_ goal: Goal) async throws { throw failure }
     func setEnvelopeBudget(ledger: Ledger, name: String, budget: Double) async throws { throw failure }

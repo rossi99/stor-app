@@ -55,6 +55,11 @@ actor HTTPBackend: StorBackend {
         _ = try await send("POST", "auth/sign-out", Empty?.none, bearer: current)
     }
 
+    /// Emails a six-digit code to an Apple or Google account's address.
+    func requestDeletionCode() async throws {
+        _ = try await send("POST", "auth/account/code", Empty?.none)
+    }
+
     /// The server deletes the account and every session, so the token goes too.
     func deleteAccount(_ proof: DeletionProof) async throws {
         _ = try await send("DELETE", "auth/account", proof, bearer: token)

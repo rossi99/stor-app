@@ -13,12 +13,10 @@ struct AuthSession: Codable, Equatable, Sendable {
 /// What an email has: no account yet, or the way its account signs in.
 enum EmailAccount: Equatable, Sendable { case new, existing(SignInMethod) }
 
-/// Re-confirms it's the account holder: the password, or a fresh Apple or Google ID token.
-/// Apple's authorization code lets the server revoke Stór's Apple grant.
+/// Re-confirms it's the account holder: the password, or for Apple and Google accounts the code emailed to them.
 struct DeletionProof: Encodable, Sendable {
     var password: String?
-    var idToken: String?
-    var authorizationCode: String?
+    var code: String?
 }
 
 struct MemberProfile: Codable, Equatable, Sendable {
@@ -57,6 +55,7 @@ protocol StorBackend: Sendable {
     func lookUpEmail(_ email: String) async throws -> EmailAccount
     func signOut() async throws
     func restoreSession() async throws -> AuthSession?
+    func requestDeletionCode() async throws
     func deleteAccount(_ proof: DeletionProof) async throws
     func loadHousehold() async throws -> HouseholdSnapshot
     func addSpend(_ spend: Transaction) async throws
@@ -96,6 +95,7 @@ struct LocalBackend: StorBackend {
     func lookUpEmail(_ email: String) async throws -> EmailAccount { .existing(.password) }
     func signOut() async throws {}
     func restoreSession() async throws -> AuthSession? { nil }
+    func requestDeletionCode() async throws {}
     func deleteAccount(_ proof: DeletionProof) async throws {}
     func loadHousehold() async throws -> HouseholdSnapshot { snapshot }
     func addSpend(_ spend: Transaction) async throws {}

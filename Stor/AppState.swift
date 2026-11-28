@@ -637,13 +637,23 @@ final class AppState {
     }
 
     /// Deletes the account; returns why it couldn't, or nil once it is gone and the app is back at the gate.
+    /// Asks for the emailed deletion code; returns why it couldn't, or nil once it is on its way.
+    func requestDeletionCode() async -> String? {
+        do {
+            try await backend.requestDeletionCode()
+            return nil
+        } catch {
+            return (error as? BackendError)?.message ?? "Couldn’t reach Stór. Check your connection and try again."
+        }
+    }
+
     func deleteAccount(_ proof: DeletionProof) async -> String? {
         do {
             try await backend.deleteAccount(proof)
             signOut()
             return nil
         } catch BackendError.invalidCredentials {
-            return proof.password == nil ? "Couldn’t confirm it’s you. Try again." : "That password isn’t right."
+            return proof.password == nil ? "That code isn’t right or has expired. Ask for a new one." : "That password isn’t right."
         } catch {
             return (error as? BackendError)?.message ?? "Couldn’t reach Stór. Check your connection and try again."
         }

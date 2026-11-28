@@ -599,6 +599,21 @@ final class AppState {
         await authenticate { try await $0.signIn(provider: provider, idToken: idToken) }
     }
 
+    /// Whether the email is new or how its account signs in; nil, with `authError` set, when the check fails.
+    func lookUpEmail(_ email: String) async -> EmailAccount? {
+        guard !isAuthenticating else { return nil }
+        isAuthenticating = true
+        authError = nil
+        defer { isAuthenticating = false }
+        do {
+            return try await backend.lookUpEmail(email)
+        } catch {
+            authError = (error as? BackendError)?.message
+                ?? "Couldn’t reach Stór. Check your connection and try again."
+            return nil
+        }
+    }
+
     private func authenticate(_ call: (any StorBackend) async throws -> AuthSession) async {
         guard !isAuthenticating else { return }
         isAuthenticating = true

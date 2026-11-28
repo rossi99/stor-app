@@ -312,6 +312,9 @@ struct ModelRegressionTests {
         expect(offline.loadState == .failed && offline.snapshot.name == name, "A failed load is not an empty household")
         await offline.signIn(email: "a@b.c", password: "secret")
         expect(!offline.isAuthenticated && offline.authError == BackendError.server(500).message, "A failed sign-in stays on the gate")
+        let unchecked = await offline.lookUpEmail("a@b.c")
+        expect(unchecked == nil && offline.authError == BackendError.server(500).message && !offline.isAuthenticating,
+               "A failed email check explains why and stays on the email step")
         await offline.restoreSession()
         expect(!offline.isAuthenticated && !offline.isRestoring, "A session that can't be checked leaves the sign-in gate")
         let expired = AppState(backend: OfflineBackend(failure: .invalidCredentials), snapshot: MockData.snapshot)
@@ -465,6 +468,12 @@ struct ModelRegressionTests {
         try! await http.deleteAccount(DeletionProof(password: "secret"))
         let deleteBody = try! JSONSerialization.jsonObject(with: bodies["DELETE /v1/auth/account"]!) as! [String: Any]
         expect(deleteBody as? [String: String] == ["password": "secret"] && tokens.token == nil, "Deleting sends only the password and forgets the token")
+        for (reply, expected) in [("none", EmailAccount.new), ("password", .existing(.password)), ("google", .existing(.google))] {
+            StubProtocol.body = Data(#"{"method":"\#(reply)"}"#.utf8)
+            let account = try! await http.lookUpEmail("a@b.c")
+            let lookupBody = try! JSONSerialization.jsonObject(with: bodies["POST /v1/auth/email"]!) as! [String: String]
+            expect(account == expected && lookupBody == ["email": "a@b.c"], "An email check posts the email and reads \(reply)")
+        }
         StubProtocol.body = Data(#"{"email":"x1@privaterelay.appleid.com","hasCompletedSetup":false,"token":"apl","method":"apple"}"#.utf8)
         let apple = try! await http.signIn(provider: .apple, idToken: "id-1")
         let providerBody = try! JSONSerialization.jsonObject(with: bodies["POST /v1/auth/provider"]!) as! [String: Any]
@@ -508,6 +517,7 @@ struct OfflineBackend: StorBackend {
     func signIn(email: String, password: String) async throws -> AuthSession { throw failure }
     func signUp(email: String, password: String) async throws -> AuthSession { throw failure }
     func signIn(provider: SignInMethod, idToken: String) async throws -> AuthSession { throw failure }
+    func lookUpEmail(_ email: String) async throws -> EmailAccount { throw failure }
     func loadHousehold() async throws -> HouseholdSnapshot { throw failure }
     func addSpend(_ spend: Transaction) async throws { throw failure }
     func saveContributions(_ contributions: [Ledger: Double]) async throws { throw failure }

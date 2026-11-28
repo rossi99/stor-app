@@ -16,6 +16,8 @@ actor HTTPBackend: StorBackend {
 
     private struct Credentials: Encodable { let email, password: String }
     private struct ProviderToken: Encodable { let provider: SignInMethod; let idToken: String }
+    private struct EmailOnly: Encodable { let email: String }
+    private struct EmailMethod: Decodable { let method: String }
     private struct Contribution: Encodable { let ledger: Ledger; let amount: Double }
     private struct Monthly: Encodable { let monthly: Double }
     private struct AccountIDs: Encodable { let ids: [String] }
@@ -36,6 +38,14 @@ actor HTTPBackend: StorBackend {
 
     func signIn(provider: SignInMethod, idToken: String) async throws -> AuthSession {
         try await authenticate("auth/provider", ProviderToken(provider: provider, idToken: idToken))
+    }
+
+    /// The server answers "none" for an email with no account.
+    func lookUpEmail(_ email: String) async throws -> EmailAccount {
+        let reply = try Self.decoder.decode(EmailMethod.self, from: try await send("POST", "auth/email", EmailOnly(email: email)))
+        if reply.method == "none" { return .new }
+        guard let method = SignInMethod(rawValue: reply.method) else { throw BackendError.server(200) }
+        return .existing(method)
     }
 
     /// Forgets the token first, so a failed revoke still signs the device out.

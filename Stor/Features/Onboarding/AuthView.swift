@@ -1,134 +1,148 @@
 import SwiftUI
 
-enum AuthMode: String, CaseIterable, Identifiable {
-    case signIn = "Sign in"
-    case signUp = "Create account"
-
-    var id: String { rawValue }
-}
-
-/// The gate in front of onboarding. An existing account signs in and lands in
-/// the app; a new one carries on into the three setup steps.
+/// The gate in front of onboarding. Apple, Google or the email itself decides whether this is a new
+/// account, which carries on into setup, or an existing one, which lands in the app.
 struct AuthView: View {
     @Environment(AppState.self) private var appState
 
-    @State private var mode: AuthMode = .signIn
+    private enum Step: Equatable { case choose, email, password(isNew: Bool), provider(SignInMethod) }
+
+    @State private var step = Step.choose
     @State private var email = ""
     @State private var password = ""
-
-    private var trimmedEmail: String {
-        email.trimmingCharacters(in: .whitespaces)
-    }
-
-    /// Loose on purpose — the server validates. Sign-in doesn't second-guess an
-    /// existing password's length; only sign-up gets to impose the rule.
-    private var canContinue: Bool {
-        guard trimmedEmail.contains("@") else { return false }
-        return mode == .signIn ? !password.isEmpty : password.count >= 8
-    }
-
     @State private var showsPrivacy = false
 
+    private var trimmedEmail: String { email.trimmingCharacters(in: .whitespaces) }
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                VStack(alignment: .leading, spacing: 0) {
-                    wordmark
-                        .padding(.bottom, 30)
+        VStack(spacing: 0) {
+            Text("Stór")
+                .storDisplay(52)
+                .tracking(-0.6)
+                .foregroundStyle(Color.storInk)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    SegmentedPill(options: AuthMode.allCases, selection: $mode,
-                                  height: 40, label: { $0.rawValue })
-                        .padding(.bottom, Spacing.xl)
-
-                    Text(caption)
-                        .onboardingBody()
-                        .frame(maxWidth: 300, alignment: .leading)
-                        .padding(.bottom, Spacing.xxl)
-
-                    ProviderButtons(methods: [.apple, .google]) { method, token, _ in
-                        await appState.signIn(provider: method, idToken: token)
-                    } onFailure: { appState.authError = $0 }
-
-                    MonoLabel("or with email", size: 10.5, tracking: 0.14, color: .storTertiaryLabel)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, Spacing.xl)
-
-                    fields
+            VStack(spacing: Spacing.lg) {
+                switch step {
+                case .choose: choose
+                case .email: emailStep
+                case .password(let isNew): passwordStep(isNew: isNew)
+                case .provider(let method): providerStep(method)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-
                 if let error = appState.authError {
                     Text(error)
                         .storText(14)
                         .foregroundStyle(Color.storNegative)
-                        .padding(.top, Spacing.lg)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-
-                PrimaryButton(
-                    title: appState.isAuthenticating ? "One moment…" : mode.rawValue,
-                    isEnabled: canContinue && !appState.isAuthenticating
-                ) {
-                    Task {
-                        switch mode {
-                        case .signIn: await appState.signIn(email: trimmedEmail, password: password)
-                        case .signUp: await appState.signUp(email: trimmedEmail, password: password)
-                        }
-                    }
-                }
-                .padding(.top, Spacing.xxl - 2)
-
-                Button("How Stór uses your data") { showsPrivacy = true }
-                    .storText(14)
-                    .foregroundStyle(Color.storSecondaryLabel)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .padding(.top, Spacing.md)
             }
-            .padding(.horizontal, Spacing.xxl)
-            .padding(.top, Spacing.xxl)
-            .padding(.bottom, Spacing.xl)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.storBackground)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         }
-        .scrollDismissesKeyboard(.interactively)
+        .padding(.horizontal, Spacing.xxl)
+        .padding(.bottom, Spacing.lg)
+        .background {
+            Image("WelcomeBackground")
+                .resizable()
+                .scaledToFill()
+                .ignoresSafeArea()
+        }
         .background(Color.storBackground)
-        .animation(.easeInOut(duration: 0.25), value: mode)
+        .animation(.easeInOut(duration: 0.25), value: step)
         .sheet(isPresented: $showsPrivacy) { PrivacyView() }
     }
 
-    private var caption: String {
-        switch mode {
-        case .signIn: "Welcome back. Your household is where you left it."
-        case .signUp: "We'll set up your household in three short steps."
+    private var choose: some View {
+        VStack(spacing: Spacing.md) {
+            providers([.apple, .google])
+            PrimaryButton(title: "Continue with email") { go(.email) }
+            Button("How Stór uses your data") { showsPrivacy = true }
+                .storText(14)
+                .foregroundStyle(Color.storSecondaryLabel)
+                .frame(maxWidth: .infinity, minHeight: 44)
         }
     }
 
-    private var wordmark: some View {
-        VStack(alignment: .leading, spacing: Spacing.sm) {
-            Text("Stór")
-                .storDisplay(34)
-                .tracking(-0.4)
-                .foregroundStyle(Color.storInk)
-
-            MonoLabel("Financial clarity, together", size: 10.5, tracking: 0.14,
-                      color: .storTertiaryLabel)
-        }
-    }
-
-    private var fields: some View {
+    private var emailStep: some View {
         VStack(spacing: Spacing.lg) {
-            AuthField(label: "Email", text: $email,
-                      keyboard: .emailAddress, content: .username)
+            AuthField(label: "Email", text: $email, keyboard: .emailAddress, content: .username)
+            PrimaryButton(title: appState.isAuthenticating ? "One moment…" : "Continue",
+                          isEnabled: trimmedEmail.contains("@") && !appState.isAuthenticating) {
+                Task { await checkEmail() }
+            }
+            back(to: .choose)
+        }
+    }
 
-            AuthField(label: "Password", text: $password, isSecure: true,
-                      content: mode == .signIn ? .password : .newPassword)
-            if mode == .signUp {
+    private func passwordStep(isNew: Bool) -> some View {
+        VStack(spacing: Spacing.lg) {
+            Text(trimmedEmail)
+                .storText(15)
+                .foregroundStyle(Color.storSecondaryLabel)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            AuthField(label: isNew ? "Create a password" : "Password", text: $password, isSecure: true,
+                      content: isNew ? .newPassword : .password)
+            if isNew {
                 Text("Use at least 8 characters.")
-                    .storText(14).foregroundStyle(Color.storSecondaryLabel)
+                    .storText(14)
+                    .foregroundStyle(Color.storSecondaryLabel)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            PrimaryButton(title: appState.isAuthenticating ? "One moment…" : isNew ? "Create account" : "Sign in",
+                          isEnabled: (isNew ? password.count >= 8 : !password.isEmpty) && !appState.isAuthenticating) {
+                Task {
+                    if isNew {
+                        await appState.signUp(email: trimmedEmail, password: password)
+                    } else {
+                        await appState.signIn(email: trimmedEmail, password: password)
+                    }
+                }
+            }
+            back(to: .email)
         }
     }
 
+    private func providerStep(_ method: SignInMethod) -> some View {
+        VStack(spacing: Spacing.lg) {
+            Text("\(trimmedEmail) signs in with \(method == .apple ? "Apple" : "Google").")
+                .storText(15)
+                .foregroundStyle(Color.storSecondaryLabel)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            providers([method])
+            back(to: .email)
+        }
+    }
+
+    private func providers(_ methods: [SignInMethod]) -> some View {
+        ProviderButtons(methods: methods) { method, token, _ in
+            await appState.signIn(provider: method, idToken: token)
+        } onFailure: { appState.authError = $0 }
+    }
+
+    private func back(to target: Step) -> some View {
+        Button {
+            password = ""
+            go(target)
+        } label: {
+            Label("Back", systemImage: "chevron.left")
+        }
+        .storText(15)
+        .foregroundStyle(Color.storSecondaryLabel)
+        .frame(maxWidth: .infinity, minHeight: 44)
+    }
+
+    private func checkEmail() async {
+        switch await appState.lookUpEmail(trimmedEmail) {
+        case .new: go(.password(isNew: true))
+        case .existing(.password): go(.password(isNew: false))
+        case .existing(let method): go(.provider(method))
+        case nil: break
+        }
+    }
+
+    private func go(_ next: Step) {
+        appState.authError = nil
+        step = next
+    }
 }
 
 /// A labelled field for the accent ground, where `storBackground` reads as ink.

@@ -10,6 +10,9 @@ struct AuthSession: Codable, Equatable, Sendable {
     let method: SignInMethod
 }
 
+/// What an email has: no account yet, or the way its account signs in.
+enum EmailAccount: Equatable, Sendable { case new, existing(SignInMethod) }
+
 /// Re-confirms it's the account holder: the password, or a fresh Apple or Google ID token.
 /// Apple's authorization code lets the server revoke Stór's Apple grant.
 struct DeletionProof: Encodable, Sendable {
@@ -51,6 +54,7 @@ protocol StorBackend: Sendable {
     func signIn(email: String, password: String) async throws -> AuthSession
     func signUp(email: String, password: String) async throws -> AuthSession
     func signIn(provider: SignInMethod, idToken: String) async throws -> AuthSession
+    func lookUpEmail(_ email: String) async throws -> EmailAccount
     func signOut() async throws
     func restoreSession() async throws -> AuthSession?
     func deleteAccount(_ proof: DeletionProof) async throws
@@ -89,6 +93,7 @@ struct LocalBackend: StorBackend {
     func signIn(provider: SignInMethod, idToken: String) async throws -> AuthSession {
         AuthSession(email: "you@example.com", hasCompletedSetup: false, method: provider)
     }
+    func lookUpEmail(_ email: String) async throws -> EmailAccount { .existing(.password) }
     func signOut() async throws {}
     func restoreSession() async throws -> AuthSession? { nil }
     func deleteAccount(_ proof: DeletionProof) async throws {}

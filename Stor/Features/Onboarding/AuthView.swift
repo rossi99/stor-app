@@ -10,7 +10,9 @@ struct AuthView: View {
     @State private var step = Step.choose
     @State private var email = ""
     @State private var password = ""
-    @State private var showsPrivacy = false
+    @State private var legal: Legal?
+
+    private enum Legal: String, Identifiable { case privacy, terms; var id: String { rawValue } }
 
     /// Text on the glow and green, where the app's usual greys disappear.
     private let onGlow = Color(red: 0.98, green: 0.96, blue: 0.92)
@@ -47,17 +49,26 @@ struct AuthView: View {
         .overlay(alignment: .topLeading) { backButton }
         .background { AuthBackdrop() }
         .animation(.easeInOut(duration: 0.25), value: step)
-        .sheet(isPresented: $showsPrivacy) { PrivacyView().preferredColorScheme(.light) }
+        .sheet(item: $legal) { page in
+            switch page {
+            case .privacy: PrivacyView().preferredColorScheme(.light)
+            case .terms: TermsView().preferredColorScheme(.light)
+            }
+        }
     }
 
     private var choose: some View {
         VStack(spacing: Spacing.md) {
             providers([.apple, .google])
             PrimaryButton(title: "Continue with email") { go(.email) }
-            Button("How Stór uses your data") { showsPrivacy = true }
-                .storText(14)
-                .foregroundStyle(Color.storSecondaryLabel)
-                .frame(maxWidth: .infinity, minHeight: 44)
+            HStack(spacing: Spacing.lg) {
+                Button("Privacy Policy") { legal = .privacy }
+                Text("·").accessibilityHidden(true)
+                Button("Terms of Service") { legal = .terms }
+            }
+            .storText(14)
+            .foregroundStyle(Color.storSecondaryLabel)
+            .frame(maxWidth: .infinity, minHeight: 44)
         }
     }
 

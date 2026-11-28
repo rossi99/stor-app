@@ -32,7 +32,7 @@ struct PrivacyView: View {
                 .padding(Spacing.screen)
             }
             .background(Color.storBackground)
-            .navigationTitle("Privacy")
+            .navigationTitle("Privacy Policy")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }

@@ -1,13 +1,13 @@
 import SwiftUI
 
-/// A slow-drifting wash from deep green, through a warm glow, into the paper colour the buttons sit on.
+/// A slow-drifting wash from deep green, through a faint gold glow, into the paper colour the buttons sit on.
 /// Still when Reduce Motion is on.
 struct AuthBackdrop: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let green = Color(red: 0.07, green: 0.27, blue: 0.23)
-    private let mid = Color(red: 0.12, green: 0.36, blue: 0.30)
-    private let glow = Color(red: 0.96, green: 0.80, blue: 0.55)
+    private let mid = Color(red: 0.11, green: 0.34, blue: 0.28)
+    private let glow = Color(red: 0.57, green: 0.60, blue: 0.43)
 
     var body: some View {
         if reduceMotion {

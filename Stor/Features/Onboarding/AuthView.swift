@@ -35,6 +35,7 @@ struct AuthView: View {
                     .font(.system(size: 19, weight: .regular, design: .serif).italic())
                     .foregroundStyle(onGlow.opacity(0.78))
             }
+            .padding(.top, 56)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             VStack(spacing: Spacing.lg) {

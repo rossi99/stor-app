@@ -23,7 +23,7 @@ struct AuthView: View {
         VStack(spacing: 0) {
             VStack(spacing: Spacing.sm) {
                 // Lit from below by the backdrop: cream fading to a faint warm tint, with a soft halo rather than a grey shadow.
-                Text("Stór")
+                Text("stór")
                     .font(.system(size: 64, weight: .semibold, design: .serif))
                     .tracking(-0.5)
                     .foregroundStyle(LinearGradient(colors: [onGlow, Color(red: 0.96, green: 0.91, blue: 0.80)],

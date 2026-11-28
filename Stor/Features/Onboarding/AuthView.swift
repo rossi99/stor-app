@@ -44,6 +44,7 @@ struct AuthView: View {
         }
         .padding(.horizontal, Spacing.xxl)
         .padding(.bottom, Spacing.lg)
+        .overlay(alignment: .topLeading) { backButton }
         .background { AuthBackdrop() }
         .animation(.easeInOut(duration: 0.25), value: step)
         .sheet(isPresented: $showsPrivacy) { PrivacyView().preferredColorScheme(.light) }
@@ -69,7 +70,6 @@ struct AuthView: View {
             }
             .disabled(!ready)
             .opacity(ready ? 1 : 0.5)
-            back(to: .choose)
         }
     }
 
@@ -99,7 +99,6 @@ struct AuthView: View {
             }
             .disabled(!ready)
             .opacity(ready ? 1 : 0.5)
-            back(to: .email)
         }
     }
 
@@ -110,7 +109,6 @@ struct AuthView: View {
                 .foregroundStyle(onGlow)
                 .frame(maxWidth: .infinity, alignment: .leading)
             providers([method])
-            back(to: .email)
         }
     }
 
@@ -120,16 +118,31 @@ struct AuthView: View {
         } onFailure: { appState.authError = $0 }
     }
 
-    private func back(to target: Step) -> some View {
-        Button {
-            password = ""
-            go(target)
-        } label: {
-            Label("Back", systemImage: "chevron.left")
+    /// Top-left, over the green, so it never lands on the paper-coloured part of the backdrop.
+    @ViewBuilder private var backButton: some View {
+        if let target = backTarget {
+            Button {
+                password = ""
+                go(target)
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(onGlow)
+                    .frame(width: 44, height: 44)
+                    .background(.white.opacity(0.14), in: .circle)
+            }
+            .accessibilityLabel("Back")
+            .padding(.leading, Spacing.lg)
+            .padding(.top, Spacing.xs)
         }
-        .storText(15)
-        .foregroundStyle(onGlow)
-        .frame(maxWidth: .infinity, minHeight: 44)
+    }
+
+    private var backTarget: Step? {
+        switch step {
+        case .choose: nil
+        case .email: .choose
+        case .password, .provider: .email
+        }
     }
 
     private func checkEmail() async {

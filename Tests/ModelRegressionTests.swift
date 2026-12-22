@@ -312,6 +312,9 @@ struct ModelRegressionTests {
         expect(offline.loadState == .failed && offline.snapshot.name == name, "A failed load is not an empty household")
         await offline.signIn(email: "a@b.c", password: "secret")
         expect(!offline.isAuthenticated && offline.authError == BackendError.server(500).message, "A failed sign-in stays on the gate")
+        let unchecked = await offline.lookUpEmail("a@b.c")
+        expect(unchecked == nil && offline.authError == BackendError.server(500).message && !offline.isAuthenticating,
+               "A failed email check explains why and stays on the email step")
         await offline.restoreSession()
         expect(!offline.isAuthenticated && !offline.isRestoring, "A session that can't be checked leaves the sign-in gate")
         let expired = AppState(backend: OfflineBackend(failure: .invalidCredentials), snapshot: MockData.snapshot)
@@ -326,8 +329,12 @@ struct ModelRegressionTests {
         expect(deleteFailure == BackendError.server(500).message, "A failed deletion explains why")
         let wrong = await AppState(backend: OfflineBackend(failure: .invalidCredentials)).deleteAccount(DeletionProof(password: "x"))
         expect(wrong == "That password isn’t right.", "A wrong password is named as such")
-        let stale = await AppState(backend: OfflineBackend(failure: .invalidCredentials)).deleteAccount(DeletionProof(idToken: "t"))
-        expect(stale == "Couldn’t confirm it’s you. Try again.", "A rejected Apple or Google confirmation doesn't blame a password")
+        let stale = await AppState(backend: OfflineBackend(failure: .invalidCredentials)).deleteAccount(DeletionProof(code: "123456"))
+        expect(stale == "That code isn’t right or has expired. Ask for a new one.", "A rejected emailed code doesn't blame a password")
+        let tooSoon = await AppState(backend: OfflineBackend(failure: .tooManyAttempts)).requestDeletionCode()
+        expect(tooSoon == BackendError.tooManyAttempts.message, "Asking for a code again too soon says to wait")
+        let sent = await AppState().requestDeletionCode()
+        expect(sent == nil, "A code that goes out reports no error")
         let local = AppState()
         local.isAuthenticated = true
         let deleted = await local.deleteAccount(DeletionProof(password: "password1"))
@@ -465,15 +472,24 @@ struct ModelRegressionTests {
         try! await http.deleteAccount(DeletionProof(password: "secret"))
         let deleteBody = try! JSONSerialization.jsonObject(with: bodies["DELETE /v1/auth/account"]!) as! [String: Any]
         expect(deleteBody as? [String: String] == ["password": "secret"] && tokens.token == nil, "Deleting sends only the password and forgets the token")
+        for (reply, expected) in [("none", EmailAccount.new), ("password", .existing(.password)), ("google", .existing(.google))] {
+            StubProtocol.body = Data(#"{"method":"\#(reply)"}"#.utf8)
+            let account = try! await http.lookUpEmail("a@b.c")
+            let lookupBody = try! JSONSerialization.jsonObject(with: bodies["POST /v1/auth/email"]!) as! [String: String]
+            expect(account == expected && lookupBody == ["email": "a@b.c"], "An email check posts the email and reads \(reply)")
+        }
         StubProtocol.body = Data(#"{"email":"x1@privaterelay.appleid.com","hasCompletedSetup":false,"token":"apl","method":"apple"}"#.utf8)
         let apple = try! await http.signIn(provider: .apple, idToken: "id-1")
         let providerBody = try! JSONSerialization.jsonObject(with: bodies["POST /v1/auth/provider"]!) as! [String: Any]
         expect(apple.method == .apple && tokens.token == "apl" && providerBody["provider"] as? String == "apple"
                && providerBody["idToken"] as? String == "id-1", "Provider sign-in posts the ID token and keeps the session")
-        try! await http.deleteAccount(DeletionProof(idToken: "id-2", authorizationCode: "code-1"))
+        try! await http.requestDeletionCode()
+        expect(bodies["POST /v1/auth/account/code"] != nil && StubProtocol.last?.value(forHTTPHeaderField: "Authorization") == "Bearer apl",
+               "Asking for a code posts to the contract path with the session")
+        try! await http.deleteAccount(DeletionProof(code: "123456"))
         let providerDelete = try! JSONSerialization.jsonObject(with: bodies["DELETE /v1/auth/account"]!) as! [String: Any]
-        expect(providerDelete as? [String: String] == ["idToken": "id-2", "authorizationCode": "code-1"] && tokens.token == nil,
-               "Deletion sends the provider proof without a password")
+        expect(providerDelete as? [String: String] == ["code": "123456"] && tokens.token == nil,
+               "Deletion sends only the emailed code")
 
         expect(GoogleSignIn.challenge(for: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
                "PKCE matches RFC 7636's example")
@@ -508,6 +524,7 @@ struct OfflineBackend: StorBackend {
     func signIn(email: String, password: String) async throws -> AuthSession { throw failure }
     func signUp(email: String, password: String) async throws -> AuthSession { throw failure }
     func signIn(provider: SignInMethod, idToken: String) async throws -> AuthSession { throw failure }
+    func lookUpEmail(_ email: String) async throws -> EmailAccount { throw failure }
     func loadHousehold() async throws -> HouseholdSnapshot { throw failure }
     func addSpend(_ spend: Transaction) async throws { throw failure }
     func saveContributions(_ contributions: [Ledger: Double]) async throws { throw failure }
@@ -517,6 +534,7 @@ struct OfflineBackend: StorBackend {
     func setGoalMonthly(id: String, monthly: Double) async throws { throw failure }
     func signOut() async throws { throw failure }
     func restoreSession() async throws -> AuthSession? { throw failure }
+    func requestDeletionCode() async throws { throw failure }
     func deleteAccount(_ proof: DeletionProof) async throws { throw failure }
     func createGoal(_ goal: Goal) async throws { throw failure }
     func setEnvelopeBudget(ledger: Ledger, name: String, budget: Double) async throws { throw failure }

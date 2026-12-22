@@ -1,10 +1,13 @@
 import SwiftUI
 
-/// Deletes the signed-in account after the password is entered again, or a fresh Apple or Google sign-in.
+/// Deletes the signed-in account after the password is entered again, or for an Apple or Google account the code emailed to them.
 struct DeleteAccountSheet: View {
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
     @State private var password = ""
+    @State private var code = ""
+    @State private var codeSent = false
+    @State private var isSending = false
     @State private var proof = DeletionProof()
     @State private var confirms = false
     @State private var error: String?
@@ -26,11 +29,21 @@ struct DeleteAccountSheet: View {
                             .textContentType(.password)
                             .accessibilityIdentifier("delete.password")
                     } else {
-                        Text("Confirm it’s you to delete your account.")
-                        ProviderButtons(methods: [appState.signInMethod]) { _, token, code in
-                            proof = DeletionProof(idToken: token, authorizationCode: code)
-                            confirms = true
-                        } onFailure: { error = $0 }
+                        Text(codeSent
+                             ? "We’ve emailed a 6-digit code to \(appState.userEmail). It works once and expires in 10 minutes."
+                             : "To confirm it’s you, we’ll email a 6-digit code to \(appState.userEmail).")
+                        if codeSent {
+                            TextField("6-digit code", text: $code)
+                                .keyboardType(.numberPad)
+                                .textContentType(.oneTimeCode)
+                                .accessibilityIdentifier("delete.code")
+                                .onChange(of: code) { code = String(code.filter(\.isNumber).prefix(6)) }
+                        }
+                        Button(isSending ? "Sending…" : codeSent ? "Send a new code" : "Email me a code") {
+                            Task { await sendCode() }
+                        }
+                        .disabled(isSending)
+                        .accessibilityIdentifier("delete.sendCode")
                     }
                 } footer: {
                     if let error { Text(error).foregroundStyle(Color.storNegative) }
@@ -44,10 +57,12 @@ struct DeleteAccountSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             }
             .safeAreaInset(edge: .bottom) {
-                if appState.signInMethod == .password {
-                    PrimaryButton(title: isDeleting ? "Deleting…" : "Delete account", isEnabled: !password.isEmpty && !isDeleting,
+                let isPassword = appState.signInMethod == .password
+                if isPassword || codeSent {
+                    PrimaryButton(title: isDeleting ? "Deleting…" : "Delete account",
+                                  isEnabled: (isPassword ? !password.isEmpty : code.count == 6) && !isDeleting,
                                   fill: .storNegative) {
-                        proof = DeletionProof(password: password)
+                        proof = isPassword ? DeletionProof(password: password) : DeletionProof(code: code)
                         confirms = true
                     }
                     .accessibilityIdentifier("delete.submit")
@@ -67,5 +82,12 @@ struct DeleteAccountSheet: View {
             }
         }
         .interactiveDismissDisabled(isDeleting)
+    }
+
+    private func sendCode() async {
+        isSending = true
+        error = await appState.requestDeletionCode()
+        isSending = false
+        if error == nil { codeSent = true }
     }
 }

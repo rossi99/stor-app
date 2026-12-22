@@ -665,6 +665,19 @@ final class AppState {
         draft = SpendDraft()
     }
 
+    /// A bill the plan already sets money aside for that this spend looks like: the same words, or the same amount.
+    func plannedBill(matching draft: SpendDraft) -> Bill? {
+        func words(_ text: String) -> Set<Substring> { Set(text.lowercased().split { !$0.isLetter && !$0.isNumber }) }
+        let bills = plan.bills.filter {
+            $0.kind != .pot && $0.thisMonth > 0 && (draft.ledger == .joint ? !$0.isPersonal : $0.paidFrom == draft.ledger)
+        }
+        let merchant = words(draft.merchant)
+        return bills.first { bill in
+            let name = words(bill.name)
+            return !merchant.isEmpty && !name.isEmpty && (name.isSubset(of: merchant) || merchant.isSubset(of: name))
+        } ?? bills.first { abs($0.amount - draft.amount) < 0.005 || abs($0.thisMonth - draft.amount) < 0.005 }
+    }
+
     /// Commits the draft and drops the user into the ledger to see it land.
     func commitSpend() {
         guard draft.isValid else { return }

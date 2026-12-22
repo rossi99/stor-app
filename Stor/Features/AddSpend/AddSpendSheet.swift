@@ -28,6 +28,7 @@ struct AddSpendSheet: View {
     private enum Field: Hashable { case amount, merchant }
     @FocusState private var focusedField: Field?
     @State private var showsDiscardConfirmation = false
+    @State private var plannedBill: Bill?
 
     var body: some View {
         @Bindable var state = appState
@@ -127,7 +128,10 @@ struct AddSpendSheet: View {
                 PrimaryButton(
                     title: appState.draft.isValid ? "Add \(money(appState.draft.amount, decimals: 2))" : "Enter an amount",
                     isEnabled: appState.draft.isValid
-                ) { appState.commitSpend() }
+                ) {
+                    plannedBill = appState.plannedBill(matching: appState.draft)
+                    if plannedBill == nil { appState.commitSpend() }
+                }
                 .accessibilityIdentifier("spend.submit")
                 .padding(Spacing.screen)
                 .background(Color.storBackground)
@@ -139,6 +143,14 @@ struct AddSpendSheet: View {
             Button("Keep editing", role: .cancel) { }
         } message: {
             Text("The amount and note you entered haven’t been saved.")
+        }
+        .alert("Is this for \(plannedBill?.name ?? "")?", isPresented: Binding(
+            get: { plannedBill != nil }, set: { if !$0 { plannedBill = nil } }), presenting: plannedBill) { _ in
+            Button("Yes, don’t add it") { appState.cancelAddSpend() }
+            Button("No, add this spend") { appState.commitSpend() }
+            Button("Keep editing", role: .cancel) { }
+        } message: { bill in
+            Text("Your plan already sets aside \(money(bill.thisMonth, decimals: 2)) for \(bill.name) this month. Adding it as a spend would count it twice.")
         }
     }
 

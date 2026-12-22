@@ -7,6 +7,7 @@ struct BillsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var editing: BillDraft?
+    @State private var importsBills = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -19,6 +20,7 @@ struct BillsView: View {
                     Text("Add each bill, pot and saving once. Stór works out what lands each month.")
                 } actions: {
                     CreateButton(title: "Add a bill") { editing = BillDraft() }
+                    importButton
                 }
             } else {
             ScrollView {
@@ -45,6 +47,7 @@ struct BillsView: View {
                     }
 
                     CreateButton(title: "Add a bill") { editing = BillDraft() }
+                    importButton
                 }
                 .screenInset()
                 .padding(.top, Spacing.xxs)
@@ -57,6 +60,14 @@ struct BillsView: View {
         .navigationBarBackButtonHidden()
         .toolbar(.hidden, for: .navigationBar)
         .sheet(item: $editing) { draft in NewBillSheet(draft: draft) }
+        .sheet(isPresented: $importsBills) { BillImportSheet() }
+    }
+
+    private var importButton: some View {
+        Button("Bring in bills from a spreadsheet") { importsBills = true }
+            .storText(15, weight: .semibold)
+            .foregroundStyle(Color.storAccent)
+            .frame(minHeight: 44)
     }
 
     private func row(_ bill: Bill, isFirst: Bool) -> some View {

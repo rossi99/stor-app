@@ -46,11 +46,10 @@ struct OnboardingView: View {
 
     /// Bills saved before setup was interrupted, or by whoever invited you, are edited rather than added again.
     private func adoptSavedBills() {
-        for i in bills.indices where bills[i].amount.isEmpty {
+        let saved = appState.plan.bills
+        for i in bills.indices where !saved.contains(where: { $0.id == bills[i].id }) {
             let name = bills[i].name.lowercased()
-            if let saved = appState.plan.bills.first(where: { !$0.isPersonal && $0.name.lowercased() == name }), saved.id != bills[i].id {
-                bills[i] = BillDraft(saved)
-            }
+            if let match = saved.first(where: { !$0.isPersonal && $0.name.lowercased() == name }) { bills[i] = BillDraft(match) }
         }
     }
 
@@ -148,7 +147,14 @@ private struct HouseholdStep: View {
 
 /// Common outgoings waiting for an amount, so a first plan takes a minute rather than an evening.
 private struct StarterBills: View {
+    @Environment(AppState.self) private var appState
     @Binding var drafts: [BillDraft]
+    @State private var importsBills = false
+
+    private var otherBills: Int {
+        let shown = Set(drafts.map(\.id))
+        return appState.plan.bills.filter { !shown.contains($0.id) }.count
+    }
 
     static var drafts: [BillDraft] {
         [
@@ -167,10 +173,22 @@ private struct StarterBills: View {
         VStack(alignment: .leading, spacing: Spacing.xl) {
             StepHeading(title: "What goes out?",
                         text: "A rough monthly amount is fine. Leave out anything you don’t have, and add the rest later.")
+            VStack(alignment: .leading, spacing: 0) {
+                Button("Already in a spreadsheet? Bring them in") { importsBills = true }
+                    .storText(15, weight: .semibold)
+                    .foregroundStyle(Color.storAccent)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("onboarding.import")
+                if otherBills > 0 {
+                    Text("\(otherBills) other bill\(otherBills == 1 ? " is" : "s are") in your plan. Add anything below that’s missing.")
+                        .storText(15).foregroundStyle(Color.storSecondaryLabel)
+                }
+            }
             section("Bills", .bill)
             section("Spending pots", .pot)
             section("Put away", .saving)
         }
+        .sheet(isPresented: $importsBills) { BillImportSheet() }
     }
 
     private func section(_ title: String, _ kind: Bill.Kind) -> some View {

@@ -1,149 +1,126 @@
 import SwiftUI
 
-/// The safe-to-spend hero. Takes the selected ledger's accent as its ground, so
+/// What the selected ledger can still spend. Takes the ledger's accent as its ground, so
 /// switching ledger recolours the top of the screen.
 struct HeroCard: View {
     let model: SafeToSpend
     let accent: Color
     let daysLeft: Int
     /// Offered instead of the calculation while there is nothing to calculate.
-    var onSetUp: (() -> Void)?
+    var setUpTitle: String?
+    var onSetUp: () -> Void = {}
     @Environment(\.money) private var money
-
     @State private var showsCalculation = false
 
     var body: some View {
-        if model.isEmpty { emptySummary } else { calculation }
-    }
-
-    @ViewBuilder private var emptySummary: some View {
-        if let onSetUp {
-            Button(action: onSetUp) { emptyContent }
+        if model.isEmpty { empty } else {
+            Button { showsCalculation = true } label: { summary }
                 .buttonStyle(.plain)
-        } else {
-            emptyContent
+                .accessibilityHint("Shows how this amount is worked out")
+                .sheet(isPresented: $showsCalculation) { calculation }
         }
     }
 
-    private var emptyContent: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            MonoLabel(model.label, size: 10.5, color: .storBackground.opacity(0.62))
+    private var empty: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            MonoLabel(model.label, color: .storBackground.opacity(0.75))
             Text(model.caption)
                 .storDisplay(22)
                 .lineSpacing(2)
-                .multilineTextAlignment(.leading)
                 .foregroundStyle(Color.storBackground)
-                .padding(.top, 14)
-            if onSetUp != nil {
-                Label("Set contributions", systemImage: "chevron.right")
-                    .storText(14, weight: .medium)
-                    .foregroundStyle(Color.storBackground)
-                    .padding(.top, Spacing.md)
+            if let setUpTitle {
+                Button(action: onSetUp) {
+                    Label(setUpTitle, systemImage: "plus")
+                        .storText(14, weight: .semibold)
+                        .foregroundStyle(accent)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 44)
+                        .background(Color.storBackground, in: Capsule())
+                }
+                .buttonStyle(.plain)
             }
         }
         .padding(22)
         .frame(maxWidth: .infinity, alignment: .leading)
         .storSolidCard(radius: Radius.xxl, fill: accent)
-    }
-
-    private var calculation: some View {
-        Button { showsCalculation = true } label: { summary }
-            .buttonStyle(.plain)
-            .accessibilityHint("Shows how your safe-to-spend amount is calculated")
-            .sheet(isPresented: $showsCalculation) {
-                NavigationStack {
-                    List {
-                        Section {
-                            LabeledContent("Money available this month", value: money(model.pot))
-                            LabeledContent("Spending so far", value: money(model.spent))
-                            LabeledContent("Upcoming commitments", value: money(model.committed))
-                        }
-                        Section {
-                            LabeledContent(model.remaining < 0 ? "Shortfall" : "Safe to spend",
-                                           value: money(model.remaining))
-                                .font(.headline)
-                        } footer: {
-                            Text("Money available, minus spending and upcoming commitments. Adding an expense updates this amount.")
-                        }
-                    }
-                    .navigationTitle("Your spending balance")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { showsCalculation = false }
-                        }
-                    }
-                }
-            }
     }
 
     private var summary: some View {
         VStack(alignment: .leading, spacing: 0) {
             AdaptiveStack(spacing: Spacing.sm) {
-                MonoLabel(model.remaining < 0 ? "Spending shortfall" : model.label, size: 10.5, color: .storBackground.opacity(0.62))
+                MonoLabel(model.remaining < 0 ? "Over by" : model.label, color: .storBackground.opacity(0.75))
                 Spacer(minLength: Spacing.sm)
-                MonoLabel("\(daysLeft) days left", size: 10.5, tracking: 0.06,
-                          color: .storBackground.opacity(0.62))
+                MonoLabel(daysLeft == 1 ? "Last day" : "\(daysLeft) days left", tracking: 0.06, color: .storBackground.opacity(0.75))
             }
 
-            Text(money(model.remaining))
+            Text(money(abs(model.remaining)))
                 .storDisplay(58)
                 .tracking(-1.16)
+                .contentTransition(.numericText())
                 .foregroundStyle(Color.storBackground)
                 .padding(.top, 14)
-                .padding(.bottom, Spacing.xxs)
                 .minimumScaleFactor(0.6)
                 .lineLimit(1)
 
             Text(model.caption)
-                .storText(13.5)
-                .foregroundStyle(Color.storBackground.opacity(0.72))
-                .padding(.bottom, Spacing.xl)
+                .storText(14)
+                .foregroundStyle(Color.storBackground.opacity(0.8))
 
             GeometryReader { geometry in
-                let total = max(max(model.pot, model.spent + model.committed), 1)
-                HStack(spacing: 0) {
+                let total = max(model.planned, model.spent + model.bills, 1)
+                HStack(spacing: 2) {
                     Rectangle().fill(Color.storBackground.opacity(0.45))
-                        .frame(width: geometry.size.width * max(0, model.spent) / total)
-                    Rectangle().fill(Color.storBackground.opacity(0.8))
-                        .frame(width: geometry.size.width * max(0, model.committed) / total)
+                        .frame(width: geometry.size.width * (model.spent + model.bills) / total)
                     Rectangle().fill(Color.storLime)
                 }
                 .clipShape(Capsule())
             }
             .frame(height: 8)
+            .padding(.top, Spacing.xl)
             .accessibilityHidden(true)
 
-            ViewThatFits(in: .horizontal) {
-                HStack { legend("Spent", opacity: 0.45); legend("Committed", opacity: 0.8); legend("Available", opacity: 1, lime: true) }
-                VStack(alignment: .leading) { legend("Spent", opacity: 0.45); legend("Committed", opacity: 0.8); legend("Available", opacity: 1, lime: true) }
-            }
-            .padding(.top, Spacing.sm)
-
             AdaptiveStack(spacing: Spacing.sm) {
-                MonoText("\(money(model.spent)) spent", size: 11,
-                         color: .storBackground.opacity(0.66))
-                Spacer()
-                MonoText("\(money(model.pot)) in", size: 11,
-                         color: .storBackground.opacity(0.66))
+                Text(pace).storText(14, weight: .medium)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: Spacing.sm)
+                Image(systemName: "info.circle").accessibilityHidden(true)
             }
-            .padding(.top, 9)
-
-            Label("View calculation", systemImage: "chevron.right")
-                .storText(14, weight: .medium)
-                .foregroundStyle(Color.storBackground)
-                .padding(.top, Spacing.md)
+            .foregroundStyle(Color.storBackground)
+            .padding(.top, Spacing.md)
         }
         .padding(22)
         .frame(maxWidth: .infinity, alignment: .leading)
         .storSolidCard(radius: Radius.xxl, fill: accent)
     }
-    private func legend(_ text: String, opacity: Double, lime: Bool = false) -> some View {
-        HStack(spacing: 5) {
-            Circle().fill(lime ? Color.storLime : Color.storBackground.opacity(opacity))
-                .frame(width: 6, height: 6)
-            Text(text).storText(12).foregroundStyle(Color.storBackground)
+
+    private var pace: String {
+        guard let daily = model.perDay(daysLeft: daysLeft) else {
+            return model.remaining < 0 ? "More has gone out than the plan set aside" : "All of it is spent for this month"
         }
+        return daysLeft == 1 ? "\(money(daily)) for today" : "That’s \(money(daily)) a day until the month ends"
     }
 
+    private var calculation: some View {
+        NavigationStack {
+            List {
+                Section {
+                    LabeledContent("Set aside by your plan", value: money(model.planned))
+                    if model.bills > 0 { LabeledContent("Personal bills", value: money(-model.bills)) }
+                    LabeledContent("Spent so far", value: money(-model.spent))
+                }
+                Section {
+                    LabeledContent(model.remaining < 0 ? "Over by" : "Left to spend", value: money(abs(model.remaining)))
+                        .font(.headline)
+                } footer: {
+                    Text("This comes from your payday plan, so it already leaves out the household’s bills, savings and investing. Every spend you add takes it down.")
+                }
+            }
+            .navigationTitle("How it’s worked out")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { showsCalculation = false } }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
 }

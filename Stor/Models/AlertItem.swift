@@ -7,7 +7,7 @@ struct AlertItem: Identifiable, Hashable, Codable, Sendable {
 
         var label: String {
             switch self {
-            case .envelope: "Envelope"
+            case .envelope: "Spending pot"
             case .payslip:  "Payslip"
             case .jointPot: "Joint pot"
             case .goal:     "Goal"

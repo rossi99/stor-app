@@ -59,19 +59,18 @@ protocol StorBackend: Sendable {
     func deleteAccount(_ proof: DeletionProof) async throws
     func loadHousehold() async throws -> HouseholdSnapshot
     func addSpend(_ spend: Transaction) async throws
-    func saveContributions(_ contributions: [Ledger: Double]) async throws
+    func deleteSpend(id: String) async throws
     func saveMembers(_ profiles: [MemberProfile]) async throws
     func createInvite() async throws -> Invite
     func joinHousehold(code: String) async throws -> AuthSession
-    func setGoalMonthly(id: String, monthly: Double) async throws
     func createGoal(_ goal: Goal) async throws
-    func setEnvelopeBudget(ledger: Ledger, name: String, budget: Double) async throws
+    func updateGoal(_ goal: Goal) async throws
+    func deleteGoal(id: String) async throws
     func saveBill(_ bill: Bill) async throws
     func deleteBill(id: String) async throws
     func loadPlan(month: String) async throws -> BudgetPlan
     func setTransfer(month: String, key: String, done: Bool) async throws
     func saveBudget(_ settings: BudgetSettings) async throws
-    func setLinkedAccounts(_ ids: Set<String>) async throws
     func setTopUpDay(_ day: Int) async throws
     func setHouseholdSize(_ size: Int) async throws
     func completeSetup() async throws
@@ -99,19 +98,18 @@ struct LocalBackend: StorBackend {
     func deleteAccount(_ proof: DeletionProof) async throws {}
     func loadHousehold() async throws -> HouseholdSnapshot { snapshot }
     func addSpend(_ spend: Transaction) async throws {}
-    func saveContributions(_ contributions: [Ledger: Double]) async throws {}
+    func deleteSpend(id: String) async throws {}
     func saveMembers(_ profiles: [MemberProfile]) async throws {}
     func createInvite() async throws -> Invite { Invite(code: "DEMO-CODE", expiresAt: Date().addingTimeInterval(48 * 3600)) }
     func joinHousehold(code: String) async throws -> AuthSession { throw BackendError.notFound }
-    func setGoalMonthly(id: String, monthly: Double) async throws {}
     func createGoal(_ goal: Goal) async throws {}
-    func setEnvelopeBudget(ledger: Ledger, name: String, budget: Double) async throws {}
+    func updateGoal(_ goal: Goal) async throws {}
+    func deleteGoal(id: String) async throws {}
     func saveBill(_ bill: Bill) async throws {}
     func deleteBill(id: String) async throws {}
     func loadPlan(month: String) async throws -> BudgetPlan { plan ?? .empty(month: month) }
     func setTransfer(month: String, key: String, done: Bool) async throws {}
     func saveBudget(_ settings: BudgetSettings) async throws {}
-    func setLinkedAccounts(_ ids: Set<String>) async throws {}
     func setTopUpDay(_ day: Int) async throws {}
     func setHouseholdSize(_ size: Int) async throws {}
     func completeSetup() async throws {}

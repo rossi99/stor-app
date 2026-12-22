@@ -8,13 +8,11 @@ struct HouseholdView: View {
     @State private var showsSignOut = false
 
     private enum Editor: Identifiable, Hashable {
-        case contributions, accounts, invite, budget, privacy, deleteAccount
+        case invite, budget, privacy, deleteAccount
         case member(Ledger)
 
         var id: String {
             switch self {
-            case .contributions: "contributions"
-            case .accounts: "accounts"
             case .invite: "invite"
             case .budget: "budget"
             case .privacy: "privacy"
@@ -30,38 +28,31 @@ struct HouseholdView: View {
             BackHeader(title: "Household") { dismiss() }
             Form {
                 Section("Your household") {
-                    Picker("People in household", selection: $state.householdSize) {
-                        ForEach(1...4, id: \.self) { count in Text("\(count)").tag(count) }
+                    if appState.isOwner {
+                        Picker("People in household", selection: $state.householdSize) {
+                            ForEach(1...4, id: \.self) { count in Text("\(count)").tag(count) }
+                        }
                     }
                     ForEach(appState.members) { member in
                         Button { editor = .member(member.ledger) } label: {
                             settingLink(member.displayName,
-                                        value: "\(money(member.netPay)) take-home · \(money(member.contribution)) to the pot")
+                                        value: member.netPay > 0 ? "\(money(member.netPay)) take-home a month" : "Add take-home pay")
                         }
                         .accessibilityHint("Edit name and take-home pay")
                     }
-                    if appState.hasOpenSeat {
+                    if appState.canInvite {
                         Button { editor = .invite } label: {
                             Label("Invite to household", systemImage: "person.badge.plus").frame(minHeight: 44)
                         }
                     }
                 }
                 Section("Shared spending") {
-                    DisclosureGroup(appState.householdSummary) {
-                        Text("Personal spending has its own budget. Shared costs come out of the joint pot, funded by your monthly contributions.")
-                    }
-                    Button { editor = .contributions } label: {
-                        settingLink("Monthly contributions", value: money(appState.potContribution))
-                    }
-                    Button { editor = .accounts } label: {
-                        settingLink("Linked accounts", value: appState.linkedAccounts.isEmpty ? "None yet" : "\(appState.linkedAccounts.count)")
-                    }
                     Button { editor = .budget } label: {
                         let s = appState.plan.settings
                         settingLink("Budget settings", value: "\(s.essentialPct)/\(s.discretionaryPct)/\(s.savingPct)"
                                     + (s.cashCap.map { " · cash capped at \(money($0))" } ?? ""))
                     }
-                    Picker("Planned top-up day", selection: $state.topUpDay) {
+                    Picker("Payday", selection: $state.topUpDay) {
                         ForEach(1...28, id: \.self) { day in Text("Day \(day)").tag(day) }
                     }
                 }
@@ -74,9 +65,11 @@ struct HouseholdView: View {
                 }
                 Section {
                     Toggle("Hide balances", isOn: $state.privacyMode)
-                    Toggle("Payslip check in recap", isOn: $state.showPayslipCheck)
+                    if !appState.snapshot.payslips.isEmpty {
+                        Toggle("Payslip check in recap", isOn: $state.showPayslipCheck)
+                    }
                 } footer: {
-                    Text("Hide balances and transaction amounts on screen. The payslip check appears in your monthly recap.")
+                    Text("Hides every amount on screen, for checking the app around other people.")
                 }
                 Section {
                     Button("Privacy") { editor = .privacy }
@@ -100,8 +93,6 @@ struct HouseholdView: View {
         }
         .sheet(item: $editor) { selected in
             switch selected {
-            case .contributions:
-                ContributionSettingsSheet(members: appState.members)
             case .invite:
                 InviteSheet()
             case .budget:
@@ -112,18 +103,6 @@ struct HouseholdView: View {
                 DeleteAccountSheet()
             case .member(let ledger):
                 MemberSheet(member: appState.member(ledger))
-            case .accounts:
-                NavigationStack {
-                    ScrollView {
-                        LinkAccountsStep(showsHeading: false).padding(Spacing.screen)
-                    }
-                    .background(Color.storBackground)
-                    .navigationTitle("Linked accounts")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) { Button("Done") { editor = nil } }
-                    }
-                }
             }
         }
     }

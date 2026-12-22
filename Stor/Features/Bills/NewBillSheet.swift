@@ -14,12 +14,13 @@ struct NewBillSheet: View {
     }
 
     var body: some View {
-        CreateSheet(title: isNew ? "New bill" : "Edit bill", saveTitle: isNew ? "Add bill" : "Save",
+        CreateSheet(title: isNew ? (original.kind == .pot ? "New spending pot" : "New bill") : "Edit \(original.kind.title.lowercased())",
+                    saveTitle: isNew ? "Add" : "Save",
                     canSave: draft.bill() != nil && draft != original, hasContent: draft != original) {
             appState.saveBill(draft)
         } form: {
             Section {
-                TextField("Name, like Council tax", text: $draft.name)
+                TextField(draft.kind == .pot ? "Name, like Groceries" : "Name, like Council tax", text: $draft.name)
                     .textInputAutocapitalization(.sentences)
                     .accessibilityIdentifier("bill.name")
                 MoneyField("Amount", text: $draft.amount, id: "bill.amount")
@@ -39,32 +40,34 @@ struct NewBillSheet: View {
 
             Section {
                 Picker("Paid from", selection: $draft.paidFrom) {
-                    Text("Joint pots").tag(Ledger.joint)
+                    Text("Joint money").tag(Ledger.joint)
                     Text("Your cash account").tag(Ledger.you)
                 }
                 // A joint bill moved into one person's cash account would vanish for everyone else.
                 .disabled(!isNew && original.paidFrom == .joint)
                 if draft.paidFrom == .joint {
-                    TextField("Pot, like Household & utilities", text: $draft.group)
+                    TextField(draft.kind == .pot || draft.kind == .saving ? "Group (optional)" : "Group, like Household & utilities", text: $draft.group)
                         .textInputAutocapitalization(.words)
                         .accessibilityIdentifier("bill.group")
                     if !appState.billGroupNames.isEmpty {
-                        Picker("Existing pots", selection: $draft.group) {
-                            Text("New pot").tag(draft.group)
+                        Picker("Existing groups", selection: $draft.group) {
+                            Text(draft.group.isEmpty ? "None" : draft.group).tag(draft.group)
                             ForEach(appState.billGroupNames.filter { $0 != draft.group }, id: \.self) { Text($0).tag($0) }
                         }
                     }
                     Picker("Type", selection: $draft.kind) {
                         ForEach(Bill.Kind.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
-                    Picker("50/30/20", selection: $draft.category) {
-                        ForEach(Bill.Category.allCases, id: \.self) { Text($0.title).tag($0) }
+                    Picker("Counts as", selection: $draft.category) {
+                        Text("A need").tag(Bill.Category.essential)
+                        Text("A want").tag(Bill.Category.discretionary)
+                        Text("Saving").tag(Bill.Category.saving)
                     }
                 }
             } footer: {
                 Text(draft.paidFrom == .joint
                      ? (isNew ? "" : "A joint bill stays joint. To pay it yourself, delete it and add a new one. ")
-                       + "Loans use your loan allocation, savings pots get their own transfer, and investments go to investing."
+                       + "Bills in one group are moved together on payday. Spending pots count down as you add joint spends."
                      : "Only you see your cash-account bills. Everyone else sees just the total.")
             }
 

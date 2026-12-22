@@ -100,14 +100,8 @@ struct AuthView: View {
                 .storText(15)
                 .foregroundStyle(onGlow)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            AuthField(label: isNew ? "Create a password" : "Password", labelColor: onGlow.opacity(0.75), text: $password, isSecure: true,
+            AuthField(label: isNew ? "New password, 8 characters or more" : "Password", labelColor: onGlow.opacity(0.75), text: $password, isSecure: true,
                       content: isNew ? .newPassword : .password)
-            if isNew {
-                Text("Use at least 8 characters.")
-                    .storText(14)
-                    .foregroundStyle(onGlow.opacity(0.8))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
             let ready = (isNew ? password.count >= 8 : !password.isEmpty) && !appState.isAuthenticating
             PrimaryButton(title: appState.isAuthenticating ? "One moment…" : isNew ? "Create account" : "Sign in") {
                 Task {

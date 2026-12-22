@@ -1,9 +1,15 @@
 import SwiftUI
 
-/// Every movement, grouped by day, filterable to one ledger.
-struct LedgerView: View {
+/// The joint pots, then every movement grouped by day, filterable to one ledger.
+struct SpendingView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.money) private var money
+
+    @State private var deleting: Transaction?
+
+    private var showsPots: Bool {
+        (appState.feedFilter == nil || appState.feedFilter == .joint) && !appState.pots.isEmpty
+    }
 
     /// `nil` is the "All" chip.
     private var filters: [Ledger?] {
@@ -16,7 +22,7 @@ struct LedgerView: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    ScreenTitle("Ledger")
+                    ScreenTitle("Spending")
                     Spacer()
                     AddSpendButton(ledger: appState.feedFilter)
                 }
@@ -30,7 +36,7 @@ struct LedgerView: View {
             .padding(.top, Spacing.md)
             .padding(.bottom, Spacing.md)
 
-            if appState.filteredTransactions.isEmpty {
+            if appState.filteredTransactions.isEmpty && !showsPots {
                 ContentUnavailableView {
                     Label("No transactions yet", systemImage: "list.bullet.rectangle")
                 } description: {
@@ -42,6 +48,7 @@ struct LedgerView: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: Spacing.lg + 2) {
+                        if showsPots { PotsCard() }
                         ForEach(appState.transactionGroups, id: \.label) { group in
                             section(label: group.label, rows: group.rows)
                         }
@@ -51,9 +58,17 @@ struct LedgerView: View {
                     .padding(.bottom, Spacing.xl)
                 }
                 .scrollIndicators(.hidden)
+                .refreshable { await appState.refresh() }
             }
         }
         .background(Color.storBackground)
+        .confirmationDialog("Delete this spend?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                            titleVisibility: .visible, presenting: deleting) { spend in
+            Button("Delete \(money(abs(spend.amount), decimals: 2))", role: .destructive) { appState.deleteSpend(spend) }
+            Button("Cancel", role: .cancel) { }
+        } message: { spend in
+            Text(spend.title)
+        }
         .animation(.easeInOut(duration: 0.2), value: appState.feedFilter)
     }
 
@@ -71,6 +86,14 @@ struct LedgerView: View {
             RowCard {
                 ForEach(Array(rows.enumerated()), id: \.element.id) { index, tx in
                     TransactionRow(transaction: tx, isFirst: index == 0)
+                        .contextMenu {
+                            if appState.canDelete(tx) {
+                                Button("Delete", systemImage: "trash", role: .destructive) { deleting = tx }
+                            }
+                        }
+                        .accessibilityActions {
+                            if appState.canDelete(tx) { Button("Delete") { deleting = tx } }
+                        }
                 }
             }
         }
@@ -84,6 +107,6 @@ struct LedgerView: View {
 
 #if DEBUG
 #Preview {
-    LedgerView().environment(AppState.preview)
+    SpendingView().environment(AppState.preview)
 }
 #endif

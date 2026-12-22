@@ -2,162 +2,122 @@ import SwiftUI
 
 struct GoalsView: View {
     @Environment(AppState.self) private var appState
-    @State private var showsNewGoal = false
+    @State private var editing: GoalDraft?
 
     var body: some View {
         VStack(spacing: 0) {
-            ScreenTitle("Shared goals")
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .screenInset()
-                .padding(.top, Spacing.md)
-                .padding(.bottom, 14)
+            HStack {
+                ScreenTitle("Goals")
+                Spacer()
+                if !appState.goals.isEmpty { CreateButton(title: "New goal") { editing = GoalDraft() } }
+            }
+            .screenInset()
+            .padding(.top, Spacing.md)
+            .padding(.bottom, 14)
 
-            if appState.goals.isEmpty && appState.snapshot.emergencyFund == nil {
+            if appState.goals.isEmpty {
                 ContentUnavailableView {
-                    Label("No shared goals yet", systemImage: "target")
+                    Label("Nothing to save for yet", systemImage: "target")
                 } description: {
-                    Text("Goals you’re saving for together will show here, with what’s saved and when you’ll get there.")
+                    Text("Add something you want, and Stór gives it a savings pot in your plan and tells you when you’ll get there.")
                 } actions: {
-                    CreateButton(title: "Add a goal") { showsNewGoal = true }
+                    CreateButton(title: "Add a goal") { editing = GoalDraft() }
                 }
             } else {
-            ScrollView {
-                VStack(spacing: Spacing.md) {
-                    ForEach(appState.goals) { goal in
-                        GoalCard(goal: goal)
+                ScrollView {
+                    VStack(spacing: Spacing.md) {
+                        ForEach(appState.goals) { goal in
+                            GoalCard(goal: goal) { editing = GoalDraft(goal) }
+                        }
                     }
-
-                    if let fund = appState.snapshot.emergencyFund {
-                        emergencyFund(fund)
-                    }
-
-                    CreateButton(title: "Add a goal") { showsNewGoal = true }
+                    .screenInset()
+                    .padding(.bottom, Spacing.xl)
                 }
-                .screenInset()
-                .padding(.bottom, Spacing.xl)
-            }
-            .scrollIndicators(.hidden)
+                .scrollIndicators(.hidden)
+                .refreshable { await appState.refresh() }
             }
         }
         .background(Color.storBackground)
-        .sheet(isPresented: $showsNewGoal) { NewGoalSheet() }
-    }
-
-    private func emergencyFund(_ fund: EmergencyFund) -> some View {
-        AccentPanel {
-            MonoLabel("Emergency fund", size: 9.5, tracking: 0.12,
-                      color: .storAccent.opacity(0.7))
-
-            AdaptiveStack(spacing: Spacing.sm) {
-                Text(String(format: "%.1f", fund.months))
-                    .storDisplay(34)
-                    .foregroundStyle(Color.storAccent)
-                Text("months of household outgoings")
-                    .storText(13.5)
-                    .foregroundStyle(Color.storAccent.opacity(0.75))
-            }
-            .padding(.top, Spacing.sm)
-
-            Text(fund.note)
-                .storText(12.5)
-                .lineSpacing(2)
-                .foregroundStyle(Color.storAccent.opacity(0.75))
-                .padding(.top, Spacing.sm + 2)
-        }
+        .sheet(item: $editing) { GoalSheet(draft: $0) }
     }
 }
 
-/// One goal — progress, an adjustable monthly contribution, and the resulting
-/// completion date. Nudging the contribution moves the date.
+/// One goal: progress, what goes in each month, and when that gets there. Nudging the amount moves the date.
 struct GoalCard: View {
     let goal: Goal
+    let onEdit: () -> Void
     @Environment(AppState.self) private var appState
     @Environment(\.money) private var money
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header
-                .padding(.bottom, Spacing.lg)
-
-            AdaptiveStack(spacing: 7) {
-                Text(money(goal.saved))
-                    .storDisplay(34)
-                    .tracking(-0.51)
-                    .foregroundStyle(Color.storInk)
-                Text("of \(money(goal.target))")
-                    .storText(13.5)
-                    .foregroundStyle(Color.storTertiaryLabel)
+        VStack(alignment: .leading, spacing: Spacing.lg) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(goal.name).storText(18, weight: .semibold).foregroundStyle(Color.storInk)
+                    Text(eta).storText(14).foregroundStyle(Color.storSecondaryLabel)
+                        .contentTransition(.numericText())
+                }
+                Spacer(minLength: Spacing.sm)
+                Button("Edit", action: onEdit)
+                    .storText(15, weight: .medium)
+                    .foregroundStyle(Color.storAccent)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Edit \(goal.name)")
             }
-            .padding(.bottom, Spacing.md)
 
-            ProgressTrack(fraction: goal.fraction, height: TrackHeight.goal)
-                .padding(.bottom, Spacing.lg)
-
-            contribution
-
-            if !goal.note.isEmpty {
-                Text(goal.note)
-                    .storText(12.5)
-                    .lineSpacing(2)
-                    .foregroundStyle(Color.storSecondaryLabel)
-                    .padding(.top, Spacing.md)
+            VStack(alignment: .leading, spacing: Spacing.sm) {
+                AdaptiveStack(spacing: 7) {
+                    Text(money(goal.saved)).storDisplay(34).tracking(-0.51).foregroundStyle(Color.storInk)
+                    Text("of \(money(goal.target))").storText(14).foregroundStyle(Color.storTertiaryLabel)
+                    Spacer(minLength: Spacing.sm)
+                    MonoText("\(goal.percent)%", size: 13, color: .storAccent)
+                }
+                ProgressTrack(fraction: goal.fraction, height: TrackHeight.goal)
             }
+            .accessibilityElement(children: .combine)
+
+            if goal.remaining > 0 { monthly }
         }
         .padding(Spacing.lg + 2)
         .frame(maxWidth: .infinity, alignment: .leading)
         .storCard(radius: Radius.xl)
     }
 
-    private var header: some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(goal.name)
-                    .storText(17, weight: .semibold)
-                    .tracking(-0.255)
-                    .foregroundStyle(Color.storInk)
-                MonoText(eta, size: 12, color: .storTertiaryLabel)
-            }
-
-            Spacer(minLength: Spacing.sm)
-
-            MonoText("\(goal.percent)%", size: 11, color: .storAccent)
-                .tracking(0.44)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(Color.storAccentSoft)
-                .clipShape(.rect(cornerRadius: Radius.xs, style: .continuous))
-        }
-    }
-
-    private var contribution: some View {
+    private var monthly: some View {
         AdaptiveStack(spacing: Spacing.md) {
-            VStack(alignment: .leading, spacing: 3) {
-                MonoLabel("Monthly", size: 9.5, tracking: 0.12)
-                MonoText("\(money(goal.monthly))/mo", size: 15)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(money(goal.monthly)) a month").storText(16, weight: .medium).foregroundStyle(Color.storInk)
+                    .contentTransition(.numericText())
+                Text(source).storText(14).foregroundStyle(Color.storSecondaryLabel)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            CircleStepper(
-                context: "\(goal.name) monthly contribution by \(money(Goal.step))",
-                canDecrement: goal.monthly > Goal.minimumMonthly,
-                onDecrement: { appState.adjustGoal(goal.id, by: -Goal.step) },
-                onIncrement: { appState.adjustGoal(goal.id, by: Goal.step) }
-            )
+            if appState.canAdjust(goal) {
+                CircleStepper(context: "\(goal.name) monthly amount by \(money(Goal.step))",
+                              canDecrement: goal.monthly > Goal.minimumMonthly,
+                              onDecrement: { appState.adjustGoal(goal.id, by: -Goal.step) },
+                              onIncrement: { appState.adjustGoal(goal.id, by: Goal.step) })
+            }
         }
     }
 
-    /// "Ready Mar 2028 · 24 months", counted from today.
-    private var eta: String {
-        let months = goal.monthsToGo
-        guard months < .max else { return "Paused" }
+    private var source: String {
+        appState.pot(funding: goal).map { "From the \($0.name) pot on payday" } ?? "Not in your payday plan"
+    }
 
-        let ready = MonthCalendar.format(appState.month.adding(months: months), "MMM yyyy")
-        return "Ready \(ready) · \(months) months"
+    private var eta: String {
+        switch goal.monthsToGo {
+        case 0: return "You’ve got there"
+        case .max: return "Paused, with nothing going in"
+        case let months where months > 600: return "More than 50 years at this rate"
+        case let months:
+            let ready = MonthCalendar.format(appState.month.adding(months: months), "MMMM yyyy")
+            return "\(ready), in \(months) month\(months == 1 ? "" : "s")"
+        }
     }
 }
 
 #if DEBUG
-#Preview {
-    GoalsView().environment(AppState.preview)
-}
+#Preview { GoalsView().environment(AppState.preview) }
 #endif

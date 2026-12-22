@@ -1,58 +1,83 @@
 import SwiftUI
 
-/// The highest-priority envelopes for the selected ledger, with a link to the full set.
-struct EnvelopeSummaryCard: View {
-    @Environment(AppState.self) private var appState
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            CardHeader(
-                label: appState.envelopes.contains(where: \.isOver) ? "Needs attention" : "Budget check",
-                actionTitle: "Budget"
-            ) {
-                appState.selectedTab = .budget
-            }
-            .padding(.bottom, appState.homeEnvelopes.isEmpty ? Spacing.xxs : 14)
-
-            if appState.homeEnvelopes.isEmpty {
-                EmptyCardNote(text: "No envelopes yet. Spending you add will show here by category.")
-            }
-            ForEach(appState.homeEnvelopes) { envelope in
-                EnvelopeSummaryRow(envelope: envelope, accent: appState.ledger.accent)
-            }
-        }
-        .padding(.horizontal, Spacing.lg)
-        .padding(.top, Spacing.lg)
-        .padding(.bottom, Spacing.xs)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .storCard()
-    }
-}
-
-/// This month's cash each and how far through the payday transfers you are.
-struct PlanPreviewCard: View {
+/// The next payday transfer still to make, ticked off from Home.
+struct PaydayCard: View {
+    let next: BudgetPlan.Transfer
     @Environment(AppState.self) private var appState
     @Environment(\.money) private var money
 
     var body: some View {
         let plan = appState.plan
         let done = plan.transfers.filter(\.done).count
-        NavigationLink(value: Route.plan) {
-            LabelledCard(label: "Payday plan",
-                         trailingText: plan.transfers.isEmpty ? nil : "\(done) of \(plan.transfers.count) done") {
-                if plan.income == 0 && plan.bills.isEmpty {
-                    EmptyCardNote(text: "Add take-home pay and bills to see what each of you keeps this month.")
-                } else {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("\(money(plan.cashEach)) each").storDisplay(22).foregroundStyle(Color.storInk)
-                        Text("after \(money(plan.billsAndPots)) of bills and pots and \(money(plan.invested)) invested")
-                            .storText(13).foregroundStyle(Color.storSecondaryLabel)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: Spacing.md) {
+            CardHeader(label: "Payday · next move", trailingText: "\(done) of \(plan.transfers.count) done")
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(money(next.amount)).storDisplay(30).tracking(-0.45)
+                Text(appState.title(of: next, hub: plan.hub)).storText(16)
+            }
+            .foregroundStyle(Color.storInk)
+            .id(next.key)
+            .transition(.push(from: .trailing))
+            .accessibilityElement(children: .combine)
+
+            ProgressTrack(fraction: Double(done) / Double(plan.transfers.count), height: TrackHeight.hero)
+                .accessibilityHidden(true)
+
+            AdaptiveStack(spacing: Spacing.sm) {
+                Button { appState.setTransfer(next.key, done: true, month: plan.month) } label: {
+                    Label("Moved it", systemImage: "checkmark")
+                        .storText(15, weight: .semibold)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .foregroundStyle(Color.storBackground)
+                        .background(Color.storAccent, in: Capsule())
+                }
+                Button { appState.selectedTab = .plan } label: {
+                    Text("See the plan")
+                        .storText(15, weight: .medium)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .foregroundStyle(Color.storAccent)
                 }
             }
+            .buttonStyle(.plain)
+        }
+        .padding(Spacing.lg)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .storSolidCard(radius: Radius.xl, fill: .storAccentSoft)
+        .clipped()
+        .animation(.easeInOut(duration: 0.25), value: next.key)
+        .sensoryFeedback(.success, trigger: done) { $1 > $0 }
+    }
+}
+
+/// The two things the plan can't work without, shown until both are in.
+struct GetStartedCard: View {
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
+        LabelledCard(label: "Two steps to your first plan") {
+            VStack(spacing: 0) {
+                step("Add take-home pay", isDone: appState.plan.income > 0, route: .household)
+                RowSeparator(isVisible: true)
+                step("Add your bills", isDone: !appState.plan.bills.isEmpty, route: .bills)
+            }
+        }
+    }
+
+    private func step(_ title: String, isDone: Bool, route: Route) -> some View {
+        NavigationLink(value: route) {
+            HStack(spacing: Spacing.sm) {
+                Image(systemName: isDone ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(isDone ? Color.storPositive : Color.storTertiaryLabel)
+                Text(title).storText(16).foregroundStyle(Color.storInk)
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(Color.storTertiaryLabel)
+            }
+            .frame(minHeight: 48)
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .accessibilityValue(isDone ? "Done" : "To do")
     }
 }
 
@@ -74,7 +99,7 @@ struct BillsPreviewCard: View {
         if upcoming.isEmpty {
             NavigationLink(value: Route.bills) {
                 LabelledCard(label: "Upcoming shared bills") {
-                    EmptyCardNote(text: "No bills due. Add your shared bills so they show here before they leave the pot.")
+                    EmptyCardNote(text: "Nothing else is due this month. Give a bill a due day and it shows here before it’s paid.")
                 }
             }
             .buttonStyle(.plain)
@@ -137,8 +162,8 @@ struct LatestCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            CardHeader(label: "Recent activity", actionTitle: "Ledger") {
-                appState.selectedTab = .ledger
+            CardHeader(label: "Recent activity", actionTitle: "Spending") {
+                appState.selectedTab = .spending
             }
             .padding(.bottom, Spacing.xs)
 

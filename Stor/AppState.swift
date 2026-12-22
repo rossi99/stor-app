@@ -1,26 +1,5 @@
 import SwiftUI
 
-/// Safe-to-spend for one ledger. Home leads with this rather than a balance:
-/// a balance flatters you, this doesn't.
-struct SafeToSpend {
-    let pot: Double
-    let spent: Double
-    /// Bills still to leave the pot this month.
-    let committed: Double
-    let label: String
-    let caption: String
-
-    var remaining: Double { pot - spent - committed }
-
-    /// Nothing has happened on this ledger yet, so there is no calculation to show.
-    var isEmpty: Bool { pot == 0 && spent == 0 && committed == 0 }
-
-    var fraction: Double {
-        guard pot > 0 else { return 0 }
-        return min(1, spent / pot)
-    }
-}
-
 @MainActor
 @Observable
 final class AppState {
@@ -58,7 +37,7 @@ final class AppState {
             snapshot = try await household
             // A plan that fails to load reads as an empty month rather than failing the household.
             plan = (try? await currentPlan) ?? .empty(month: month)
-            addedTransactions = []
+            dropSavedAdditions()
             loadState = .loaded
         } catch {
             _ = try? await currentPlan
@@ -67,11 +46,42 @@ final class AppState {
         }
     }
 
+    /// Picks up the rest of the household's changes, and a new month, without leaving the screen.
+    func refresh() async {
+        guard isAuthenticated, loadState == .loaded else { return }
+        async let household = backend.loadHousehold()
+        async let currentPlan: Void = refreshPlan()
+        do {
+            let fresh = try await household
+            await currentPlan
+            guard isAuthenticated else { return }
+            snapshot = fresh
+            dropSavedAdditions()
+        } catch {
+            await currentPlan
+            if error as? BackendError == .invalidCredentials { expireSession() }
+        }
+    }
+
+    /// A spend still being sent stays on screen until the server's list has it.
+    private func dropSavedAdditions() {
+        let saved = Set(snapshot.transactions.map(\.id))
+        addedTransactions.removeAll { saved.contains($0.id) }
+    }
+
     var planMonth: String { BudgetPlan.key(for: clock()) }
 
     /// Picks up the server's recalculation after a write that changes the plan.
     func refreshPlan() async {
-        if let fresh = try? await backend.loadPlan(month: planMonth) { plan = fresh }
+        let month = planMonth, wasSignedIn = isAuthenticated
+        let fresh = try? await backend.loadPlan(month: month)
+        // Signed out while it loaded, so it belongs to the last account.
+        guard isAuthenticated == wasSignedIn else { return }
+        if let fresh {
+            plan = fresh
+        } else if plan.month != month {
+            plan = .empty(month: month)
+        }
     }
 
     /// Any month's plan, for browsing without replacing this month's.
@@ -93,6 +103,7 @@ final class AppState {
             } catch {
                 undo()
                 syncError = failure
+                if refreshesPlan { await refreshPlan() }
             }
         }
     }
@@ -115,12 +126,6 @@ final class AppState {
     var signInMethod: SignInMethod = .password
     var hasCompletedSetup = false
     var onboardingStep = 0
-    var moneyModel: MoneyModel = .ledgers
-
-    var linkedAccounts: Set<String> {
-        get { snapshot.linkedAccountIDs }
-        set { snapshot.linkedAccountIDs = newValue }
-    }
 
     // MARK: - Preferences
 
@@ -133,7 +138,7 @@ final class AppState {
         set {
             let previous = snapshot.topUpDay
             snapshot.topUpDay = newValue
-            sync(failure: "Your top-up day couldn’t be saved.", undo: { [weak self] in
+            sync(failure: "Your payday couldn’t be saved.", undo: { [weak self] in
                 self?.snapshot.topUpDay = previous
             }) { try await $0.setTopUpDay(newValue) }
         }
@@ -147,7 +152,6 @@ final class AppState {
 
     var selectedTab: AppTab = .home
     var homePath: [Route] = []
-    var wealthPath: [Route] = []
 
     // MARK: - Household
 
@@ -159,12 +163,6 @@ final class AppState {
     /// Ledgers in display order: you, the joint pot, then everyone else.
     var ledgers: [Ledger] {
         [.you, .joint] + members.map(\.ledger).filter { $0 != .you }
-    }
-
-    /// "Two personal accounts + one joint pot".
-    var householdSummary: String {
-        let count = ["One", "Two", "Three", "Four"][max(0, min(3, members.count - 1))]
-        return "\(count) personal account\(members.count == 1 ? "" : "s") + one joint pot"
     }
 
     /// People in the household, 1 to 4. The server refuses to remove anyone with spending recorded.
@@ -184,8 +182,11 @@ final class AppState {
         }
     }
 
+    /// Only the household's owner can invite people or change its size.
+    var isOwner: Bool { you.role != "member" }
+
     /// A seat nobody has claimed, so an invite is worth offering.
-    var hasOpenSeat: Bool { members.contains { !$0.hasAccount } }
+    var canInvite: Bool { isOwner && members.contains { !$0.hasAccount } }
 
     @discardableResult
     func saveMembers(_ drafts: [MemberDraft]) -> Bool {
@@ -236,155 +237,80 @@ final class AppState {
         ledger == .joint ? "Joint" : member(ledger).firstName
     }
 
-    /// Total standing orders into the pot each month.
-    var potContribution: Double {
-        members.reduce(0) { $0 + $1.contribution }
-    }
-
-    @discardableResult
-    func saveContributions(_ draft: ContributionDraft) -> Bool {
-        guard let values = draft.values,
-              Set(values.keys) == Set(members.map(\.ledger)) else { return false }
-        let previous = members
-        for index in members.indices {
-            members[index].contribution = values[members[index].ledger]!
-        }
-        sync(failure: "Your contributions couldn’t be saved.", undo: { [weak self] in
-            self?.members = previous
-        }) { try await $0.saveContributions(values) }
-        return true
-    }
-
     // MARK: - Ledger selection
 
     var ledger: Ledger = .joint {
         didSet { expandedCategory = nil }
     }
 
-    /// The envelope or recap row currently expanded, if any.
+    /// The recap row currently expanded, if any.
     var expandedCategory: String?
 
     func toggleExpanded(_ name: String) {
         expandedCategory = expandedCategory == name ? nil : name
     }
 
-    private var summary: LedgerSummary? {
-        snapshot.ledgers.first { $0.ledger == ledger }
+    // MARK: - Spending
+
+    /// This month's money out of a ledger. Other people's personal spending arrives only as a total.
+    func spent(from ledger: Ledger) -> Double {
+        let isVisible = ledger == .joint || ledger == .you
+        let visible = isVisible ? allTransactions : addedTransactions
+        let total = visible.filter { $0.ledger == ledger && $0.amount < 0 && month.isSameMonth($0.date) }
+            .reduce(0) { $0 - $1.amount }
+        return isVisible ? total : total + (snapshot.ledgers.first { $0.ledger == ledger }?.spent ?? 0)
     }
 
-    // MARK: - Envelopes
-
-    var envelopes: [Envelope] {
-        let additions = addedTransactions.filter { $0.ledger == ledger && $0.amount < 0 }
-        var result = (summary?.envelopes ?? []).map { envelope in
-            let extra = additions.filter { $0.category == envelope.name }
-                .reduce(0) { $0 - $1.amount }
-            guard extra > 0 else { return envelope }
-            let spent = envelope.spent + extra
-            return Envelope(name: envelope.name, spent: spent, budget: envelope.budget,
-                            detail: "Includes newly added spending",
-                            pace: spent > envelope.budget ? "Over budget" : "Within budget",
-                            threeMonthAverage: envelope.threeMonthAverage)
-        }
-        let names = Set(result.map(\.name))
-        for category in Set(additions.map(\.category)).subtracting(names).sorted() {
-            result.append(Envelope(name: category,
-                                   spent: additions.filter { $0.category == category }.reduce(0) { $0 - $1.amount },
-                                   budget: 0, detail: "No budget set", pace: "Unbudgeted"))
-        }
-        return result
+    /// The plan's spending pots against joint spending in their name, most used first.
+    var pots: [Envelope] {
+        let spending = Dictionary(grouping: allTransactions.filter { $0.ledger == .joint && $0.amount < 0 && month.isSameMonth($0.date) },
+                                  by: { $0.category.lowercased() })
+        return Dictionary(grouping: plan.bills.filter { $0.kind == .pot && !$0.isPersonal && $0.thisMonth > 0 },
+                          by: { $0.name.lowercased() })
+            .map { key, bills in
+                Envelope(name: bills[0].name, spent: (spending[key] ?? []).reduce(0) { $0 - $1.amount },
+                         budget: bills.reduce(0) { $0 + $1.thisMonth })
+            }
+            .sorted {
+                if $0.isOver != $1.isOver { return $0.isOver }
+                return ($0.fraction, $1.name) > ($1.fraction, $0.name)
+            }
     }
 
-    /// Spend categories the selected ledger has no budget for yet.
-    var unbudgetedCategories: [String] {
-        let budgeted = Set(summary?.envelopes.map(\.name) ?? [])
-        return SpendDraft.categories.filter { !budgeted.contains($0) }
+    /// Joint spending this month that no pot was planned for.
+    var unplannedSpending: Double {
+        max(0, spent(from: .joint) - pots.reduce(0) { $0 + $1.spent })
     }
 
-    @discardableResult
-    func createEnvelope(_ draft: EnvelopeDraft) -> Bool {
-        guard let budget = draft.amount, unbudgetedCategories.contains(draft.category) else { return false }
-        let ledger = ledger
-        let envelope = Envelope(name: draft.category, spent: 0, budget: budget,
-                                detail: "No spending yet", pace: "Within budget")
-        let previous = snapshot.ledgers
-        if let i = snapshot.ledgers.firstIndex(where: { $0.ledger == ledger }) {
-            snapshot.ledgers[i].envelopes.append(envelope)
-        } else {
-            snapshot.ledgers.append(LedgerSummary(ledger: ledger, available: 0, spent: 0, committed: 0,
-                                                  unbudgeted: 0, envelopes: [envelope]))
-        }
-        sync(failure: "Your \(envelope.name) budget couldn’t be saved.", undo: { [weak self] in
-            self?.snapshot.ledgers = previous
-        }) { try await $0.setEnvelopeBudget(ledger: ledger, name: envelope.name, budget: budget) }
-        return true
+    /// Joint spending is filed under the plan's pots first, so it counts against them.
+    func categories(for ledger: Ledger) -> [String] {
+        guard ledger == .joint else { return SpendDraft.categories }
+        let names = pots.map(\.name).sorted()
+        let taken = Set(names.map { $0.lowercased() })
+        return names + SpendDraft.categories.filter { !taken.contains($0.lowercased()) }
     }
-
-    var priorityEnvelopes: [Envelope] {
-        envelopes.sorted {
-            if $0.isOver != $1.isOver { return $0.isOver }
-            if $0.isOver { return $0.overspend > $1.overspend }
-            return $0.fraction > $1.fraction
-        }
-    }
-
-    var homeEnvelopes: [Envelope] {
-        let over = priorityEnvelopes.filter(\.isOver)
-        return Array((over.isEmpty ? priorityEnvelopes : over).prefix(3))
-    }
-
-    private var newSpending: Double {
-        addedTransactions.filter { $0.ledger == ledger && $0.amount < 0 }.reduce(0) { $0 - $1.amount }
-    }
-
-    var budgetedTotal: Double { envelopes.reduce(0) { $0 + $1.budget } }
-    var spentTotal: Double { envelopes.reduce(0) { $0 + $1.spent } }
-    var leftTotal: Double { budgetedTotal - spentTotal }
-    var unbudgetedTotal: Double { summary?.unbudgeted ?? 0 }
-
-    /// Under £100 left is close enough to the edge to warrant the warning tint.
-    var isBudgetTight: Bool { leftTotal < 100 }
 
     // MARK: - Safe to spend
 
-    var safeToSpend: SafeToSpend {
-        let available = summary?.available ?? 0
-        let committed = summary?.committed ?? 0
-        let pot = ledger == .joint ? potContribution + available : available
-        let spent = (summary?.spent ?? 0) + newSpending
-        let isEmpty = pot == 0 && spent == 0 && committed == 0
+    var safeToSpend: SafeToSpend { safeToSpend(for: ledger) }
 
-        let caption: String
-        switch (ledger, isEmpty) {
-        case (.joint, true):
-            caption = "Nothing in the pot yet. Set your monthly contributions to get started."
-        case (.joint, false):
-            caption = committed > 0
-                ? "after the \(money(committed)) still to leave the pot this month"
-                : "with nothing else due to leave the pot this month"
-        case (_, true):
-            caption = "Nothing tracked here yet. Spending you add to this ledger will show here."
-        case (_, false):
-            caption = privacySentence.map { "Personal allowance. \($0) the total, not the merchants." }
-                ?? "Personal allowance."
+    func safeToSpend(for ledger: Ledger) -> SafeToSpend {
+        let spent = spent(from: ledger)
+        if ledger == .joint {
+            let planned = pots.reduce(0) { $0 + $1.budget }
+            return SafeToSpend(planned: planned, bills: 0, spent: spent, label: "Left in your pots",
+                               caption: planned == 0 && spent == 0
+                                   ? "Add a spending pot, like groceries, to see what’s left of it as you spend."
+                                   : "across the joint spending pots this month")
         }
-
-        return SafeToSpend(
-            pot: pot, spent: spent, committed: committed,
-            label: ledger == .joint ? "Safe to spend · joint" : "Safe to spend · \(name(for: ledger))",
-            caption: caption
-        )
-    }
-
-    /// Who else sees this personal ledger's total; nil when nobody does.
-    private var privacySentence: String? {
-        guard ledger == .you else { return you.name.isEmpty ? "You see" : "\(you.firstName) sees" }
-        let others = members.filter { $0.ledger != .you }
-        switch others.count {
-        case 0: return nil
-        case 1: return "\(others[0].firstName) sees"
-        default: return "Everyone else sees"
-        }
+        // Without pay the plan's cash is only the bills shared out as a debt, so there is nothing to spend yet.
+        let account = plan.income > 0 ? plan.cashAccounts.first { $0.ledger == ledger } : nil
+        let bills = account?.personalBills ?? 0
+        let caption = account == nil && spent == 0
+            ? "Add take-home pay and bills, and this shows the cash left after them."
+            : bills > 0 ? "after \(money(bills)) of personal bills" : "from this month’s cash account"
+        return SafeToSpend(planned: account?.allowance ?? 0, bills: bills, spent: spent,
+                           label: "Safe to spend · \(name(for: ledger))", caption: caption)
     }
 
     // MARK: - Transactions
@@ -419,30 +345,114 @@ final class AppState {
         return month.isToday(date) ? "Today · \(label)" : label
     }
 
+    /// Yours to remove: joint spending, or your own.
+    func canDelete(_ spend: Transaction) -> Bool { spend.ledger == .joint || spend.ledger == .you }
+
+    func deleteSpend(_ spend: Transaction) {
+        guard canDelete(spend) else { return }
+        let added = addedTransactions, saved = snapshot.transactions
+        addedTransactions.removeAll { $0.id == spend.id }
+        snapshot.transactions.removeAll { $0.id == spend.id }
+        sync(failure: "That spend couldn’t be deleted.", undo: { [weak self] in
+            self?.addedTransactions = added
+            self?.snapshot.transactions = saved
+        }) { try await $0.deleteSpend(id: spend.id) }
+    }
+
     // MARK: - Goals
 
-    var goals: [Goal] { snapshot.goals }
+    /// A goal's monthly amount follows the pot that funds it.
+    var goals: [Goal] {
+        snapshot.goals.map { goal in
+            guard let pot = pot(funding: goal) else { return goal }
+            var goal = goal
+            goal.monthly = pot.monthlyAverage
+            return goal
+        }
+    }
+
+    func pot(funding goal: Goal) -> Bill? {
+        goal.billId.flatMap { id in plan.bills.first { $0.id == id } }
+    }
+
+    /// Savings pots `goalID` could use; one pot funds one goal, or the money would count twice.
+    func fundingPots(for goalID: String) -> [Bill] {
+        let taken = Set(snapshot.goals.filter { $0.id != goalID }.compactMap(\.billId))
+        return plan.bills.filter { $0.kind == .saving && !$0.isPersonal && !taken.contains($0.id) }
+    }
+
+    /// A pot paid weekly or in certain months is changed from the bill itself.
+    func canAdjust(_ goal: Goal) -> Bool {
+        goal.billId == nil || pot(funding: goal)?.isPlainMonthly == true
+    }
 
     func adjustGoal(_ id: String, by delta: Double) {
-        guard let i = snapshot.goals.firstIndex(where: { $0.id == id }) else { return }
-        let previous = snapshot.goals[i].monthly
-        let monthly = max(Goal.minimumMonthly, previous + delta)
-        snapshot.goals[i].monthly = monthly
-        sync(failure: "That goal change couldn’t be saved.", undo: { [weak self] in
-            guard let self, let i = self.snapshot.goals.firstIndex(where: { $0.id == id }) else { return }
-            self.snapshot.goals[i].monthly = previous
-        }) { try await $0.setGoalMonthly(id: id, monthly: monthly) }
+        guard let goal = goals.first(where: { $0.id == id }), canAdjust(goal) else { return }
+        let monthly = max(Goal.minimumMonthly, goal.monthly + delta)
+        if let pot = pot(funding: goal) {
+            var draft = BillDraft(pot)
+            draft.amount = MoneyInput.entry(for: monthly)
+            saveBill(draft)
+        } else {
+            var draft = GoalDraft(goal)
+            draft.monthly = MoneyInput.entry(for: monthly)
+            saveGoal(draft)
+        }
     }
 
+    /// Adds the goal, or replaces the one with the same id, along with any savings pot it needs.
     @discardableResult
-    func createGoal(_ draft: GoalDraft) -> Bool {
+    func saveGoal(_ draft: GoalDraft) -> Bool {
         guard let goal = draft.goal() else { return false }
-        snapshot.goals.append(goal)
-        sync(failure: "Your \(goal.name) goal couldn’t be saved.", undo: { [weak self] in
-            self?.snapshot.goals.removeAll { $0.id == goal.id }
-        }) { try await $0.createGoal(goal) }
+        let pot = draft.newPot()
+        if pot == nil, let billId = goal.billId, !fundingPots(for: goal.id).contains(where: { $0.id == billId }) { return false }
+        let goals = snapshot.goals, bills = plan.bills
+        let index = goals.firstIndex { $0.id == goal.id }
+        if let index { snapshot.goals[index] = goal } else { snapshot.goals.append(goal) }
+        if let pot { plan.bills.append(pot) }
+        sync(failure: "Your \(goal.name) goal couldn’t be saved.", refreshesPlan: pot != nil, undo: { [weak self] in
+            self?.snapshot.goals = goals
+            self?.plan.bills = bills
+        }) { backend in
+            if let pot { try await backend.saveBill(pot) }
+            do {
+                if index == nil { try await backend.createGoal(goal) } else { try await backend.updateGoal(goal) }
+            } catch {
+                if let pot { try? await backend.deleteBill(id: pot.id) }
+                throw error
+            }
+        }
         return true
     }
+
+    /// `withPot` also takes its savings pot out of the plan.
+    func deleteGoal(_ goal: Goal, withPot: Bool = false) {
+        let goals = snapshot.goals, bills = plan.bills
+        let potID = withPot ? goal.billId : nil
+        snapshot.goals.removeAll { $0.id == goal.id }
+        if let potID { plan.bills.removeAll { $0.id == potID } }
+        sync(failure: "Your \(goal.name) goal couldn’t be deleted.", refreshesPlan: potID != nil, undo: { [weak self] in
+            self?.snapshot.goals = goals
+            self?.plan.bills = bills
+        }) { backend in
+            try await backend.deleteGoal(id: goal.id)
+            if let potID { try await backend.deleteBill(id: potID) }
+        }
+    }
+
+    // MARK: - Learn
+
+    var lessons: [Lesson] { Lesson.all(plan: plan, goals: goals, money: money) }
+
+    /// Opened from Home, for Learn to scroll to.
+    var focusedLesson: Lesson.Topic?
+
+    func openLesson(_ topic: Lesson.Topic) {
+        focusedLesson = topic
+        selectedTab = .learn
+    }
+
+    var featuredLesson: Lesson? { Lesson.featured(lessons, on: clock()) }
 
     // MARK: - Bills
 
@@ -469,28 +479,46 @@ final class AppState {
         Array(Set(plan.bills.filter { !$0.isPersonal }.map(\.group))).sorted()
     }
 
-    /// Adds the bill, or replaces the one with the same id.
     @discardableResult
-    func saveBill(_ draft: BillDraft) -> Bool {
-        guard let bill = draft.bill() else { return false }
-        let previous = plan.bills
-        if let i = plan.bills.firstIndex(where: { $0.id == bill.id }) {
-            plan.bills[i] = bill
-        } else {
-            plan.bills.append(bill)
+    func saveBill(_ draft: BillDraft) -> Bool { saveBills([draft]) }
+
+    /// Adds each bill, or replaces the one with the same id, then reloads the plan once.
+    @discardableResult
+    func saveBills(_ drafts: [BillDraft]) -> Bool {
+        let bills = drafts.compactMap { $0.bill() }
+        guard !bills.isEmpty, bills.count == drafts.count else { return false }
+        let previous = plan.bills, goals = snapshot.goals
+        for bill in bills {
+            if let i = plan.bills.firstIndex(where: { $0.id == bill.id }) {
+                plan.bills[i] = bill
+            } else {
+                plan.bills.append(bill)
+            }
+            if bill.kind != .saving { unlinkGoal(from: bill.id) }
         }
-        sync(failure: "Your \(bill.name) bill couldn’t be saved.", refreshesPlan: true, undo: { [weak self] in
+        sync(failure: bills.count == 1 ? "\(bills[0].name) couldn’t be saved." : "Some of your bills couldn’t be saved.",
+             refreshesPlan: true, undo: { [weak self] in
             self?.plan.bills = previous
-        }) { try await $0.saveBill(bill) }
+            self?.snapshot.goals = goals
+        }) { backend in
+            for bill in bills { try await backend.saveBill(bill) }
+        }
         return true
     }
 
     func deleteBill(_ bill: Bill) {
-        let previous = plan.bills
+        let previous = plan.bills, goals = snapshot.goals
         plan.bills.removeAll { $0.id == bill.id }
-        sync(failure: "Your \(bill.name) bill couldn’t be deleted.", refreshesPlan: true, undo: { [weak self] in
+        unlinkGoal(from: bill.id)
+        sync(failure: "\(bill.name) couldn’t be deleted.", refreshesPlan: true, undo: { [weak self] in
             self?.plan.bills = previous
+            self?.snapshot.goals = goals
         }) { try await $0.deleteBill(id: bill.id) }
+    }
+
+    /// The server keeps a goal whose savings pot has gone, no longer funded by the plan.
+    private func unlinkGoal(from billID: String) {
+        for i in snapshot.goals.indices where snapshot.goals[i].billId == billID { snapshot.goals[i].billId = nil }
     }
 
     // MARK: - Plan
@@ -506,6 +534,21 @@ final class AppState {
             self?.plan.settings = previous
         }) { try await $0.saveBudget(settings) }
         return true
+    }
+
+    var nextTransfer: BudgetPlan.Transfer? { plan.transfers.first { !$0.done } }
+
+    /// Pay and at least one bill, which is all the plan needs to say something useful.
+    var hasPlan: Bool { plan.income > 0 && !plan.bills.isEmpty }
+
+    /// "Sam’s pay into Ana’s account", naming the hub from its own plan.
+    func title(of transfer: BudgetPlan.Transfer, hub: Ledger) -> String {
+        switch transfer.kind {
+        case .payIn: "\(member(transfer.ledger ?? .partner).possessive) pay into \(member(hub).possessive) account"
+        case .pot: "\(transfer.group ?? "Pot") pot"
+        case .investing: "\(transfer.group ?? "Investing")"
+        case .cash: "\(member(transfer.ledger ?? .partner).possessive) cash account"
+        }
     }
 
     /// Ticks or unticks a payday transfer. Another month's plan, being browsed, updates its own copy.
@@ -559,6 +602,7 @@ final class AppState {
         draft = SpendDraft()
         draft.ledger = source ?? ledger
         draft.splitsWithPartner = members.count == 2
+        draft.category = categories(for: draft.ledger)[0]
         isAddingSpend = true
     }
 
@@ -576,7 +620,7 @@ final class AppState {
         isAddingSpend = false
         draft = SpendDraft()
         feedFilter = nil
-        selectedTab = .ledger
+        selectedTab = .spending
         sync(failure: "Your \(amount) spend couldn’t be saved, so it was removed. Please add it again.", undo: { [weak self] in
             self?.addedTransactions.removeAll { $0.id == spend.id }
         }) { try await $0.addSpend(spend) }
@@ -636,17 +680,19 @@ final class AppState {
         }
     }
 
-    /// Deletes the account; returns why it couldn't, or nil once it is gone and the app is back at the gate.
     /// Asks for the emailed deletion code; returns why it couldn't, or nil once it is on its way.
     func requestDeletionCode() async -> String? {
         do {
             try await backend.requestDeletionCode()
             return nil
+        } catch BackendError.server(503) {
+            return "We can’t send emails at the moment, so your account can’t be deleted yet. Try again later."
         } catch {
             return (error as? BackendError)?.message ?? "Couldn’t reach Stór. Check your connection and try again."
         }
     }
 
+    /// Deletes the account; returns why it couldn't, or nil once it is gone and the app is back at the gate.
     func deleteAccount(_ proof: DeletionProof) async -> String? {
         do {
             try await backend.deleteAccount(proof)
@@ -685,7 +731,7 @@ final class AppState {
         authError = nil
         selectedTab = .home
         homePath = []
-        wealthPath = []
+        focusedLesson = nil
         ledger = .joint
         feedFilter = nil
         selectedRecapID = nil
@@ -716,23 +762,5 @@ final class AppState {
         sync(failure: "Your setup couldn’t be saved, so you may see it again next time.", undo: {}) {
             try await $0.completeSetup()
         }
-    }
-
-    func replaySetup() {
-        onboardingStep = 0
-        hasCompletedSetup = false
-    }
-
-    func toggleLink(_ id: String) {
-        let previous = linkedAccounts
-        if linkedAccounts.contains(id) {
-            linkedAccounts.remove(id)
-        } else {
-            linkedAccounts.insert(id)
-        }
-        let linked = linkedAccounts
-        sync(failure: "Your linked accounts couldn’t be saved.", undo: { [weak self] in
-            self?.linkedAccounts = previous
-        }) { try await $0.setLinkedAccounts(linked) }
     }
 }

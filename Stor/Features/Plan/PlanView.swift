@@ -1,56 +1,130 @@
 import SwiftUI
 
-/// The month as the budget sheet sets it out: what comes in, where it goes, the payday checklist,
-/// the 50/30/20 check, cash accounts and the year ahead.
+/// The month as the budget sheet sets it out: payday's transfers, where the money goes, and the year ahead.
 struct PlanView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.money) private var money
-    @Environment(\.dismiss) private var dismiss
     /// Months from now; 0 shows this month's plan from app state.
     @State private var offset = 0
     @State private var browsed: BudgetPlan?
+    @State private var failed = false
     @State private var showsSettings = false
+    @State private var page = Page.payday
 
-    private var plan: BudgetPlan { offset == 0 ? appState.plan : browsed ?? .empty(month: monthKey) }
+    private enum Page: String, CaseIterable { case payday = "Payday", money = "Where it goes", year = "Year ahead" }
+
+    private var plan: BudgetPlan? { offset == 0 ? appState.plan : browsed }
     private var monthDate: Date { appState.month.adding(months: offset) }
     private var monthKey: String { BudgetPlan.key(for: monthDate) }
 
     var body: some View {
         VStack(spacing: 0) {
-            BackHeader(title: "Payday plan") { dismiss() }
-            ScrollView {
-                VStack(alignment: .leading, spacing: Spacing.lg) {
-                    monthSwitcher
-                    if plan.income == 0 && plan.bills.isEmpty {
-                        EmptyCardNote(text: "Add everyone’s take-home pay in Household and your bills, and the plan fills in.")
-                            .padding(Spacing.lg)
-                            .storCard()
-                    }
-                    overview
-                    transfers
-                    whereItGoes
-                    split
-                    biggest
-                    cashAccounts
-                    forecast
-                    Button("Budget settings") { showsSettings = true }
-                        .frame(minHeight: 44)
-                    NavigationLink("All bills", value: Route.bills).frame(minHeight: 44)
+            HStack(spacing: 0) {
+                ScreenTitle("Plan")
+                Spacer()
+                NavigationLink("Bills", value: Route.bills)
+                    .storText(16, weight: .medium)
+                    .foregroundStyle(Color.storAccent)
+                    .frame(minWidth: 44, minHeight: 44)
+                Button { showsSettings = true } label: {
+                    Image(systemName: "slider.horizontal.3").frame(width: 44, height: 44)
                 }
-                .screenInset()
-                .padding(.bottom, Spacing.xl)
+                .foregroundStyle(Color.storAccent)
+                .accessibilityLabel("Budget settings")
             }
-            .scrollIndicators(.hidden)
+            .screenInset()
+            .padding(.top, Spacing.md)
+
+            if !appState.hasPlan {
+                ContentUnavailableView {
+                    Label("No plan yet", systemImage: "calendar")
+                } description: {
+                    Text(appState.plan.income == 0 ? "Add everyone’s take-home pay in Household, and your bills, and the plan fills in."
+                         : "Add your bills, and Stór works out what to move on payday and what each of you keeps.")
+                } actions: {
+                    NavigationLink(value: appState.plan.income == 0 ? Route.household : .bills) {
+                        Text(appState.plan.income == 0 ? "Add take-home pay" : "Add your bills")
+                            .storText(15, weight: .semibold)
+                            .padding(.horizontal, 18)
+                            .frame(minHeight: 44)
+                            .foregroundStyle(Color.storBackground)
+                            .background(Color.storAccent, in: Capsule())
+                    }
+                }
+            } else {
+                monthSwitcher.screenInset()
+                SegmentedPill(options: Page.allCases, selection: $page, label: \.rawValue)
+                    .screenInset()
+                    .padding(.vertical, Spacing.sm)
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Spacing.md) {
+                        if let plan { content(plan) } else if failed {
+                            EmptyCardNote(text: "This month couldn’t be loaded.")
+                            Button("Try again") { Task { await browse() } }.frame(minHeight: 44)
+                        } else {
+                            ProgressView().frame(maxWidth: .infinity, minHeight: 200)
+                        }
+                    }
+                    .screenInset()
+                    .padding(.top, Spacing.xxs)
+                    .padding(.bottom, Spacing.xl)
+                }
+                .scrollIndicators(.hidden)
+                .refreshable { if offset == 0 { await appState.refresh() } else { await browse() } }
+            }
         }
         .background(Color.storBackground)
-        .navigationBarBackButtonHidden()
-        .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showsSettings) { BudgetSettingsSheet(settings: appState.plan.settings) }
-        .task(id: offset) {
-            guard offset != 0 else { return }
-            browsed = nil
-            browsed = await appState.loadPlan(month: monthKey)
+        // A changed bill or pay changes every month, so the browsed one reloads too.
+        .task(id: "\(offset) \(appState.plan.hashValue)") { if offset != 0 { await browse() } }
+    }
+
+    private func browse() async {
+        let key = monthKey
+        if browsed?.month != key { browsed = nil }
+        failed = false
+        let loaded = await appState.loadPlan(month: key)
+        guard key == monthKey, !Task.isCancelled else { return }
+        if let loaded { browsed = loaded } else { failed = browsed == nil }
+    }
+
+    @ViewBuilder private func content(_ plan: BudgetPlan) -> some View {
+        switch page {
+        case .payday:
+            incoming(plan)
+            transfers(plan)
+            cashAccounts(plan)
+        case .money:
+            whereItGoes(plan)
+            split(plan)
+            biggest(plan)
+        case .year:
+            forecast(plan)
         }
+    }
+
+    private func incoming(_ plan: BudgetPlan) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.lg) {
+            VStack(alignment: .leading, spacing: 2) {
+                MonoLabel("Coming in")
+                Text(money(plan.income)).storDisplay(38).tracking(-0.6).foregroundStyle(Color.storInk)
+                Text(appState.members.filter { $0.netPay > 0 }.map { "\($0.firstName) \(money($0.netPay))" }.joined(separator: " · "))
+                    .storText(14).foregroundStyle(Color.storSecondaryLabel)
+            }
+            .accessibilityElement(children: .combine)
+            FlowBar(rows: plan.flow)
+            if plan.cashEach < 0 {
+                Text("Bills and pots come to more than pay this month. Try a smaller pot, or a bill you can move.")
+                    .storText(14).foregroundStyle(Color.storNegative)
+            } else if let cap = plan.settings.cashCap, plan.addInvesting > 0 {
+                Text("Cash is capped at \(money(cap)) each, so \(money(plan.addInvesting)) more goes to investing.")
+                    .storText(14).foregroundStyle(Color.storSecondaryLabel)
+            }
+        }
+        .padding(Spacing.lg)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .storCard()
     }
 
     private var monthSwitcher: some View {
@@ -71,44 +145,11 @@ struct PlanView: View {
         .foregroundStyle(Color.storInk)
     }
 
-    private func share(_ amount: Double) -> String {
-        plan.income > 0 ? "\(Int((amount / plan.income * 100).rounded()))% of income" : " "
+    private func share(_ amount: Double, of plan: BudgetPlan) -> String {
+        plan.income > 0 ? (amount / plan.income).percentInt : ""
     }
 
-    private var overview: some View {
-        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: Spacing.sm) {
-            figure("Coming in", money(plan.income),
-                   appState.members.map { "\($0.firstName) \(money($0.netPay))" }.joined(separator: " · "))
-            figure("Bills & pots", money(plan.billsAndPots), share(plan.billsAndPots))
-            figure("Invested", money(plan.invested), share(plan.invested))
-            figure("Cash each", money(plan.cashEach),
-                   plan.settings.cashCap.map { "Capped at \(money($0)), extra is invested" } ?? "Everything left, split evenly",
-                   color: plan.cashEach < 0 ? .storNegative : .storSecondaryLabel)
-        }
-    }
-
-    private func figure(_ label: String, _ value: String, _ note: String, color: Color = .storSecondaryLabel) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            MonoLabel(label)
-            Text(value).storDisplay(22).foregroundStyle(Color.storInk)
-            Text(note).storText(12).foregroundStyle(color).lineLimit(2)
-        }
-        .frame(maxWidth: .infinity, minHeight: 92, alignment: .topLeading)
-        .padding(Spacing.md)
-        .storCard()
-        .accessibilityElement(children: .combine)
-    }
-
-    private func transferTitle(_ transfer: BudgetPlan.Transfer) -> String {
-        let hub = appState.member(plan.hub).possessive
-        switch transfer.kind {
-        case .payIn: return "\(appState.member(transfer.ledger ?? .partner).possessive) pay → \(hub) account"
-        case .pot, .investing: return "\(hub) account → \(transfer.group ?? "")"
-        case .cash: return "\(hub) account → \(appState.member(transfer.ledger ?? .partner).possessive) cash"
-        }
-    }
-
-    @ViewBuilder private var transfers: some View {
+    @ViewBuilder private func transfers(_ plan: BudgetPlan) -> some View {
         if !plan.transfers.isEmpty {
             let done = plan.transfers.filter(\.done).count
             LabelledCard(label: "Payday transfers", trailingText: "\(done) of \(plan.transfers.count) done") {
@@ -116,11 +157,11 @@ struct PlanView: View {
                     ProgressTrack(fraction: Double(done) / Double(plan.transfers.count))
                         .padding(.bottom, Spacing.sm)
                     ForEach(plan.transfers) { transfer in
-                        Button { toggle(transfer) } label: {
+                        Button { toggle(transfer, in: plan) } label: {
                             HStack(spacing: Spacing.sm) {
                                 Image(systemName: transfer.done ? "checkmark.circle.fill" : "circle")
                                     .foregroundStyle(transfer.done ? Color.storPositive : Color.storTertiaryLabel)
-                                Text(transferTitle(transfer)).storText(14).foregroundStyle(Color.storInk)
+                                Text(appState.title(of: transfer, hub: plan.hub)).storText(14).foregroundStyle(Color.storInk)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 MonoText(money(transfer.amount), size: 13)
                             }
@@ -131,8 +172,8 @@ struct PlanView: View {
                         .accessibilityAddTraits(transfer.done ? .isSelected : [])
                     }
                     Text(plan.stays < 0
-                         ? "⚠️ \(appState.member(plan.hub).firstName) is short by \(money(-plan.stays))"
-                         : "\(appState.member(plan.hub).firstName) keeps \(money(plan.stays)) as their cash account")
+                         ? "\(appState.member(plan.hub).firstName) is short by \(money(-plan.stays))"
+                         : "\(appState.member(plan.hub).firstName) keeps \(money(plan.stays)) as cash")
                         .storText(13)
                         .foregroundStyle(plan.stays < 0 ? Color.storNegative : Color.storSecondaryLabel)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -142,14 +183,14 @@ struct PlanView: View {
         }
     }
 
-    private func toggle(_ transfer: BudgetPlan.Transfer) {
+    private func toggle(_ transfer: BudgetPlan.Transfer, in plan: BudgetPlan) {
         appState.setTransfer(transfer.key, done: !transfer.done, month: plan.month)
         if offset != 0, let i = browsed?.transfers.firstIndex(where: { $0.key == transfer.key }) {
             browsed?.transfers[i].done.toggle()
         }
     }
 
-    @ViewBuilder private var whereItGoes: some View {
+    @ViewBuilder private func whereItGoes(_ plan: BudgetPlan) -> some View {
         if !plan.groups.isEmpty {
             let largest = plan.groups.map(\.amount).max() ?? 1
             LabelledCard(label: "Where the money goes") {
@@ -159,7 +200,7 @@ struct PlanView: View {
                             HStack {
                                 Text(row.name).storText(14)
                                 Spacer()
-                                MonoText("\(money(row.amount)) · \(share(row.amount).replacingOccurrences(of: " of income", with: ""))", size: 12)
+                                MonoText("\(money(row.amount)) · \(share(row.amount, of: plan))", size: 12)
                             }
                             ProgressTrack(fraction: row.amount / largest)
                         }
@@ -170,19 +211,19 @@ struct PlanView: View {
         }
     }
 
-    @ViewBuilder private var split: some View {
+    @ViewBuilder private func split(_ plan: BudgetPlan) -> some View {
         if !plan.split.isEmpty && plan.income > 0 {
             LabelledCard(label: "50/30/20 check") {
                 VStack(spacing: Spacing.md) {
                     ForEach(plan.split) { row in
                         let tint: Color = switch row.status {
                         case .over: .storNegative
-                        case .left: .storLimeInk
+                        case .left: .storAccent
                         case .spare: .storPositive
                         }
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
-                                Text(row.category.title).storText(14, weight: .semibold)
+                                Text(Self.plainName(row.category)).storText(15, weight: .semibold)
                                 Spacer()
                                 Text(status(row)).storText(13).foregroundStyle(tint)
                             }
@@ -192,10 +233,18 @@ struct PlanView: View {
                         }
                         .accessibilityElement(children: .combine)
                     }
-                    Text("Discretionary gives up any essential overspend, and saving gets discretionary’s spare.")
+                    Text("If needs run over, wants shrink to cover them. Anything wants don’t use is there for saving.")
                         .storText(12).foregroundStyle(Color.storSecondaryLabel)
                 }
             }
+        }
+    }
+
+    private static func plainName(_ category: Bill.Category) -> String {
+        switch category {
+        case .essential: "Needs"
+        case .discretionary: "Wants"
+        case .saving: "Saving"
         }
     }
 
@@ -207,7 +256,7 @@ struct PlanView: View {
         }
     }
 
-    @ViewBuilder private var biggest: some View {
+    @ViewBuilder private func biggest(_ plan: BudgetPlan) -> some View {
         if !plan.biggest.isEmpty {
             LabelledCard(label: "Biggest bills") {
                 VStack(spacing: Spacing.xs) {
@@ -228,19 +277,19 @@ struct PlanView: View {
         }
     }
 
-    @ViewBuilder private var cashAccounts: some View {
+    @ViewBuilder private func cashAccounts(_ plan: BudgetPlan) -> some View {
         if !plan.cashAccounts.isEmpty && plan.income > 0 {
-            LabelledCard(label: "Cash accounts") {
+            LabelledCard(label: "What each of you keeps") {
                 VStack(spacing: Spacing.sm) {
                     ForEach(plan.cashAccounts) { account in
                         HStack(alignment: .top) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(appState.member(account.ledger).displayName).storText(14, weight: .semibold)
-                                MonoText("\(money(account.allowance)) less \(money(account.personalBills)) personal bills",
+                                MonoText(account.personalBills > 0 ? "\(money(account.allowance)) less \(money(account.personalBills)) of personal bills" : "Free to spend or save",
                                          size: 11, color: .storTertiaryLabel)
                             }
                             Spacer()
-                            MonoText("\(money(account.left)) left", size: 13,
+                            MonoText(money(account.left), size: 13,
                                      color: account.left < 0 ? .storNegative : .storInk)
                         }
                         .accessibilityElement(children: .combine)
@@ -250,9 +299,12 @@ struct PlanView: View {
         }
     }
 
-    @ViewBuilder private var forecast: some View {
+    @ViewBuilder private func forecast(_ plan: BudgetPlan) -> some View {
         if !plan.forecast.isEmpty && plan.income > 0 {
-            LabelledCard(label: "Next 12 months") {
+            LabelledCard(label: "Bills over the next 12 months") {
+                YearChart(forecast: plan.forecast)
+            }
+            LabelledCard(label: "Month by month") {
                 VStack(spacing: 0) {
                     ForEach(Array(plan.forecast.enumerated()), id: \.element.id) { index, month in
                         RowSeparator(isVisible: index > 0)
@@ -260,7 +312,7 @@ struct PlanView: View {
                             HStack {
                                 Text(forecastMonth(month.month)).storText(14, weight: .semibold)
                                 Spacer()
-                                MonoText("\(money(month.cashEach)) each\(month.isShort ? " ⚠️" : "")", size: 12,
+                                MonoText("\(money(month.cashEach)) each\(month.isShort ? ", short" : "")", size: 12,
                                          color: month.isShort ? .storNegative : .storInk)
                             }
                             MonoText("Bills \(money(month.bills)) · pots \(money(month.potsAndSavings)) · invest \(money(month.addInvesting))",
@@ -281,7 +333,7 @@ struct PlanView: View {
     private func forecastMonth(_ key: String) -> String {
         let parts = key.split(separator: "-").compactMap { Int($0) }
         guard parts.count == 2 else { return key }
-        return "\(MonthCalendar.monthAbbreviation(parts[1])) \(parts[0])"
+        return "\(Lesson.monthName(key)) \(parts[0])"
     }
 }
 

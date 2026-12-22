@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The shared shell for creating a goal, envelope or bill: a form, Cancel, and one save button.
+/// The shared shell for creating or editing a goal, bill or setting: a form, Cancel, and one save button.
 struct CreateSheet<Fields: View>: View {
     let title: String
     let saveTitle: String

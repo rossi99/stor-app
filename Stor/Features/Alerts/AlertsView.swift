@@ -12,7 +12,7 @@ struct AlertsView: View {
                 ContentUnavailableView {
                     Label("No alerts", systemImage: "bell")
                 } description: {
-                    Text("We’ll let you know here when an envelope runs over, a payslip looks wrong or a goal moves.")
+                    Text("We’ll let you know here when a spending pot runs over, a payslip looks wrong or a goal moves.")
                 }
             } else {
             ScrollView {

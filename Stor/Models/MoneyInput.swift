@@ -1,6 +1,6 @@
 import Foundation
 
-/// Decimal money input shared by expense and contribution fields.
+/// Decimal money input shared by every amount field.
 enum MoneyInput {
     static let maximum = 999_999.99
 

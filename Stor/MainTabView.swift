@@ -3,6 +3,7 @@ import SwiftUI
 /// Native tabs reserve space for navigation and preserve each tab's stack.
 struct MainTabView: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         @Bindable var state = appState
@@ -10,14 +11,17 @@ struct MainTabView: View {
             Tab("Home", systemImage: "house", value: AppTab.home) {
                 NavigationStack(path: $state.homePath) { HomeView().withRoutes() }
             }
-            Tab("Ledger", systemImage: "list.bullet", value: AppTab.ledger) { LedgerView() }
-            Tab("Budget", systemImage: "chart.pie", value: AppTab.budget) { BudgetView() }
-            Tab("Goals", systemImage: "target", value: AppTab.goals) { GoalsView() }
-            Tab("Wealth", systemImage: "chart.line.uptrend.xyaxis", value: AppTab.wealth) {
-                NavigationStack(path: $state.wealthPath) { WealthView().withRoutes() }
+            Tab("Plan", systemImage: "calendar", value: AppTab.plan) {
+                NavigationStack { PlanView().withRoutes() }
             }
+            Tab("Spending", systemImage: "list.bullet", value: AppTab.spending) { SpendingView() }
+            Tab("Goals", systemImage: "target", value: AppTab.goals) { GoalsView() }
+            Tab("Learn", systemImage: "lightbulb", value: AppTab.learn) { LearnView() }
         }
         .tint(Color.storAccent)
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await appState.refresh() } }
+        }
         .sheet(isPresented: $state.isAddingSpend) {
             AddSpendSheet()
                 .presentationDetents([.large])
@@ -35,7 +39,7 @@ private extension View {
             case .alerts: AlertsView()
             case .household: HouseholdView()
             case .recap: RecapView()
-            case .plan: PlanView()
+            case .wealth: WealthView()
             }
         }
         .toolbar(.hidden, for: .navigationBar)

@@ -36,7 +36,7 @@ extension BudgetPlan {
                 Row(name: "Yours to keep", amount: cashEach * Double(cashAccounts.count))].filter { $0.amount > 0 }
     }
 
-    /// What it costs to keep the home running for a month, on average.
+    /// What the household's shared essentials cost a month, on average. Personal bills carry no category.
     var essentialsPerMonth: Double {
         jointBills.filter { $0.category == .essential && $0.kind != .saving && $0.kind != .investment }
             .reduce(0) { $0 + $1.yearlyCost } / 12
@@ -139,16 +139,16 @@ struct Lesson: Identifiable, Equatable {
         let text: String
         if let goal = goals.first(where: { $0.name.localizedCaseInsensitiveCompare(safetyNetName) == .orderedSame }) {
             let covered = goal.saved / plan.essentialsPerMonth
-            text = "Your safety net has \(money(goal.saved.rounded())) in it. That would keep your home running for \(String(format: "%.1f", covered)) months with no pay coming in."
+            text = "Your safety net has \(money(goal.saved.rounded())) in it. That would cover your shared essentials for \(String(format: "%.1f", covered)) months with no pay coming in."
         } else if plan.savedPerMonth > 0 {
             let months = Int((target / plan.savedPerMonth).rounded(.up))
-            text = "Your essentials cost \(money(plan.essentialsPerMonth.rounded())) a month. Your savings pots take \(money(plan.savedPerMonth.rounded())) a month for everything, and at that rate three months of essentials would take \(months) month\(months == 1 ? "" : "s") to build."
+            text = "Your shared essentials cost \(money(plan.essentialsPerMonth.rounded())) a month. Your savings pots take \(money(plan.savedPerMonth.rounded())) a month for everything, and at that rate three months of essentials would take \(months) month\(months == 1 ? "" : "s") to build."
         } else {
-            text = "Your essentials cost \(money(plan.essentialsPerMonth.rounded())) a month, and nothing in your plan is going into savings yet. A small monthly amount is a real start."
+            text = "Your shared essentials cost \(money(plan.essentialsPerMonth.rounded())) a month, and nothing in your plan is going into savings yet. A small monthly amount is a real start."
         }
         return Lesson(topic: .safetyNet, title: "How long could you manage without pay?", figure: money(target),
-                      figureNote: "covers three months of essentials", text: text,
-                      idea: "A safety net is money you can reach quickly if pay stops or something breaks. Three to six months of essentials is a common aim, and it means a bad month doesn’t become a debt.")
+                      figureNote: "covers three months of shared essentials", text: text,
+                      idea: "A safety net is money you can reach quickly if pay stops or something breaks. Three to six months of essentials, your own bills included, is a common aim, and it means a bad month doesn’t become a debt.")
     }
 
     private static func weekly(_ plan: BudgetPlan, _ money: MoneyFormatter) -> Lesson? {

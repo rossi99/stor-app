@@ -109,6 +109,10 @@ actor HTTPBackend: StorBackend {
         _ = try await send("PUT", "goals/\(Self.pathSegment(goal.id))", goal)
     }
 
+    func setGoalMonthly(id: String, monthly: Double) async throws {
+        _ = try await send("PUT", "goals/\(Self.pathSegment(id))/monthly", ["monthly": monthly])
+    }
+
     func deleteGoal(id: String) async throws {
         _ = try await send("DELETE", "goals/\(Self.pathSegment(id))", Empty?.none)
     }

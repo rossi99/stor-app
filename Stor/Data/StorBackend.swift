@@ -65,6 +65,7 @@ protocol StorBackend: Sendable {
     func joinHousehold(code: String) async throws -> AuthSession
     func createGoal(_ goal: Goal) async throws
     func updateGoal(_ goal: Goal) async throws
+    func setGoalMonthly(id: String, monthly: Double) async throws
     func deleteGoal(id: String) async throws
     func saveBill(_ bill: Bill) async throws
     func deleteBill(id: String) async throws
@@ -104,6 +105,7 @@ struct LocalBackend: StorBackend {
     func joinHousehold(code: String) async throws -> AuthSession { throw BackendError.notFound }
     func createGoal(_ goal: Goal) async throws {}
     func updateGoal(_ goal: Goal) async throws {}
+    func setGoalMonthly(id: String, monthly: Double) async throws {}
     func deleteGoal(id: String) async throws {}
     func saveBill(_ bill: Bill) async throws {}
     func deleteBill(id: String) async throws {}

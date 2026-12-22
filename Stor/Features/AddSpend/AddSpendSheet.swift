@@ -59,6 +59,9 @@ struct AddSpendSheet: View {
                             .contentTransition(.numericText())
                     }
 
+                    Text("Leave out bills already in your plan. That money is set aside.")
+                        .storText(14).foregroundStyle(Color.storSecondaryLabel)
+
                     TextField("Merchant or note (optional)", text: $state.draft.merchant)
                         .focused($focusedField, equals: .merchant)
                         .storText(17)

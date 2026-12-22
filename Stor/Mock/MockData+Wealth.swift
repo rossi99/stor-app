@@ -157,7 +157,7 @@ extension MockData {
             let each = min(cap, spare / 2)
             return .init(month: BudgetPlan.key(for: MonthCalendar(date: Date()).adding(months: offset)), bills: due, potsAndSavings: set,
                          addInvesting: spare - each * 2, cashEach: each,
-                         extraBills: joint.filter { $0.months.contains(month) }.map(\.name), isShort: spare < 0)
+                         extraBills: joint.filter { $0.months.contains(month) }.map(\.name))
         }
         let now = forecast[0]
         let grouped = Dictionary(grouping: joint.filter { $0.kind != .investment && $0.kind != .saving && $0.thisMonth > 0 }, by: \.group)

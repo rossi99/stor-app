@@ -28,19 +28,32 @@ final class AppState {
 
     var month: MonthCalendar { MonthCalendar(date: clock()) }
 
+    /// Goes up at sign-out, so nothing still loading or queued reaches the next account.
+    private var session = 0
+    private var pendingWrites = 0
+    /// Goes up with every write; a load that overlapped one may be missing it.
+    private var writeCount = 0
+    private var lastWrite: Task<Void, Never>?
+    private var needsRefresh = false
+    private var needsPlan = false
+
     func loadHousehold() async {
         loadState = .loading
-        let month = BudgetPlan.key(for: clock())
+        let month = planMonth, session = session
         async let household = backend.loadHousehold()
         async let currentPlan = backend.loadPlan(month: month)
         do {
-            snapshot = try await household
+            let fresh = try await household
             // A plan that fails to load reads as an empty month rather than failing the household.
-            plan = (try? await currentPlan) ?? .empty(month: month)
-            dropSavedAdditions()
+            let freshPlan = (try? await currentPlan) ?? .empty(month: month)
+            guard session == self.session else { return }
+            snapshot = fresh
+            plan = freshPlan
+            addedTransactions = []
             loadState = .loaded
         } catch {
             _ = try? await currentPlan
+            guard session == self.session else { return }
             loadState = .failed
             if error as? BackendError == .invalidCredentials { expireSession() }
         }
@@ -48,35 +61,49 @@ final class AppState {
 
     /// Picks up the rest of the household's changes, and a new month, without leaving the screen.
     func refresh() async {
-        guard isAuthenticated, loadState == .loaded else { return }
+        // The offline backend keeps nothing, so reloading it would undo what was just added.
+        guard isAuthenticated, loadState == .loaded, !(backend is LocalBackend) else { return }
+        let month = planMonth, session = session, writes = writeCount
         async let household = backend.loadHousehold()
-        async let currentPlan: Void = refreshPlan()
+        async let currentPlan = backend.loadPlan(month: month)
         do {
             let fresh = try await household
-            await currentPlan
-            guard isAuthenticated else { return }
+            let freshPlan = try? await currentPlan
+            guard session == self.session else { return }
+            guard pendingWrites == 0, writes == writeCount else {
+                needsRefresh = true
+                if pendingWrites == 0 { await refresh() }
+                return
+            }
+            needsRefresh = false
             snapshot = fresh
-            dropSavedAdditions()
+            // Every write has landed, so the server's list and totals already count these.
+            addedTransactions = []
+            apply(freshPlan, month: month)
         } catch {
-            await currentPlan
+            _ = try? await currentPlan
+            guard session == self.session else { return }
             if error as? BackendError == .invalidCredentials { expireSession() }
         }
-    }
-
-    /// A spend still being sent stays on screen until the server's list has it.
-    private func dropSavedAdditions() {
-        let saved = Set(snapshot.transactions.map(\.id))
-        addedTransactions.removeAll { saved.contains($0.id) }
     }
 
     var planMonth: String { BudgetPlan.key(for: clock()) }
 
     /// Picks up the server's recalculation after a write that changes the plan.
     func refreshPlan() async {
-        let month = planMonth, wasSignedIn = isAuthenticated
+        let month = planMonth, session = session, writes = writeCount
         let fresh = try? await backend.loadPlan(month: month)
-        // Signed out while it loaded, so it belongs to the last account.
-        guard isAuthenticated == wasSignedIn else { return }
+        guard session == self.session else { return }
+        guard pendingWrites == 0, writes == writeCount else {
+            needsPlan = true
+            if pendingWrites == 0 { await refreshPlan() }
+            return
+        }
+        apply(fresh, month: month)
+    }
+
+    private func apply(_ fresh: BudgetPlan?, month: String) {
+        needsPlan = false
         if let fresh {
             plan = fresh
         } else if plan.month != month {
@@ -89,22 +116,30 @@ final class AppState {
         try? await backend.loadPlan(month: month)
     }
 
-    /// Runs a write after the local change; a failure undoes it and tells the user.
+    /// Sends a write after the local change, in the order they were made. A failure undoes it, tells the
+    /// user and reloads, since the undo can't tell what else changed or how much the server kept.
     private func sync(failure: String, refreshesPlan: Bool = false, undo: @escaping () -> Void,
                       _ call: @escaping (any StorBackend) async throws -> Void) {
-        let backend = backend
-        Task {
+        let backend = backend, session = session, earlier = lastWrite
+        pendingWrites += 1
+        writeCount += 1
+        lastWrite = Task {
+            await earlier?.value
+            guard session == self.session else { return }
             do {
                 try await call(backend)
-                if refreshesPlan { await refreshPlan() }
-            } catch BackendError.invalidCredentials {
-                undo()
-                expireSession()
+                guard session == self.session else { return }
+                if refreshesPlan { needsPlan = true }
             } catch {
+                guard session == self.session else { return }
                 undo()
+                if error as? BackendError == .invalidCredentials { return expireSession() }
                 syncError = failure
-                if refreshesPlan { await refreshPlan() }
+                needsRefresh = true
             }
+            pendingWrites -= 1
+            guard pendingWrites == 0, needsRefresh || needsPlan else { return }
+            Task { needsRefresh ? await refresh() : await refreshPlan() }
         }
     }
 
@@ -394,9 +429,13 @@ final class AppState {
             draft.amount = MoneyInput.entry(for: monthly)
             saveBill(draft)
         } else {
-            var draft = GoalDraft(goal)
-            draft.monthly = MoneyInput.entry(for: monthly)
-            saveGoal(draft)
+            guard let i = snapshot.goals.firstIndex(where: { $0.id == id }) else { return }
+            snapshot.goals[i].monthly = monthly
+            // Only the amount, so what someone else just saved towards it isn't overwritten.
+            sync(failure: "Your \(goal.name) goal couldn’t be changed.", undo: { [weak self] in
+                guard let self, let i = snapshot.goals.firstIndex(where: { $0.id == id }) else { return }
+                snapshot.goals[i].monthly = goal.monthly
+            }) { try await $0.setGoalMonthly(id: id, monthly: monthly) }
         }
     }
 
@@ -418,7 +457,13 @@ final class AppState {
             do {
                 if index == nil { try await backend.createGoal(goal) } else { try await backend.updateGoal(goal) }
             } catch {
-                if let pot { try? await backend.deleteBill(id: pot.id) }
+                // Only a refusal: after a lost reply the goal may exist, and deleting its pot would unlink it.
+                let isRefusal = switch error as? BackendError {
+                case .server(let status): (400..<500).contains(status)
+                case .emailTaken, .notFound: true
+                default: false
+                }
+                if let pot, isRefusal { try? await backend.deleteBill(id: pot.id) }
                 throw error
             }
         }
@@ -719,6 +764,12 @@ final class AppState {
     func signOut() {
         let backend = backend
         Task { try? await backend.signOut() }
+        session += 1
+        pendingWrites = 0
+        lastWrite = nil
+        needsRefresh = false
+        needsPlan = false
+        loadState = .loaded
         isAuthenticated = false
         userEmail = ""
         signInMethod = .password

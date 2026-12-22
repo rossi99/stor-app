@@ -197,9 +197,12 @@ struct ModelRegressionTests {
         expect(!Lesson.all(plan: MockData.plan, goals: [], money: MoneyFormatter(privacyMode: true)).contains { $0.text.contains("£") || $0.figure.contains("£") },
                "Hidden balances stay hidden in lessons")
         var shortPlan = MockData.plan
-        shortPlan.forecast[5] = .init(month: "2027-03", bills: 9000, potsAndSavings: 0, addInvesting: 0, cashEach: -10, extraBills: [], isShort: true)
+        shortPlan.forecast[5] = .init(month: "2027-03", bills: 9000, potsAndSavings: 0, addInvesting: 0, cashEach: -10, extraBills: [])
         let shortLesson = Lesson.featured(Lesson.all(plan: shortPlan, goals: [], money: gbp), on: noon)
         expect(shortLesson?.isUrgent == true && shortLesson?.figure == "March", "A month that doesn't add up leads on Home")
+        var cappedPlan = MockData.plan
+        cappedPlan.forecast[1] = .init(month: "2027-01", bills: 10, potsAndSavings: 0, addInvesting: 0, cashEach: 500, extraBills: [])
+        expect(!Lesson.all(plan: cappedPlan, goals: [], money: gbp).contains(where: \.isUrgent), "Cash under the cap is not pay falling short")
         expect(close(Lesson.futureValue(monthly: 100, yearlyRate: 0, years: 10), 12_000), "No growth is just what you paid in")
         expect(abs(Lesson.futureValue(monthly: 100, yearlyRate: 0.06, years: 10) - 16_387.93) < 0.01, "Growth compounds monthly")
         expect(Lesson.monthName("2027-12") == "December" && Lesson.monthName("2027-01") == "January", "Month keys read as names")
@@ -336,6 +339,58 @@ struct ModelRegressionTests {
                "A failed email check explains why and stays on the email step")
         await offline.restoreSession()
         expect(!offline.isAuthenticated && !offline.isRestoring, "A session that can't be checked leaves the sign-in gate")
+
+        // Overlapping loads and writes, against a server that answers when told to.
+        let fake = FakeServer()
+        fake.household = household0
+        let live = AppState(backend: OfflineBackend(server: fake), plan: MockData.plan, clock: { noon })
+        await live.signIn(email: "a@b.c", password: "secret")
+        fake.isHeld = true
+        let slow = Task { await live.refresh() }
+        await settle { fake.calls.last == "loadHousehold" }
+        live.signOut()
+        fake.isHeld = false
+        var second = HouseholdSnapshot.empty
+        second.name = "Second"
+        fake.household = second
+        await live.signIn(email: "b@b.c", password: "secret")
+        await slow.value
+        expect(live.snapshot.name == "Second" && live.allTransactions.isEmpty, "A slow load never shows the last account to the next one")
+
+        fake.household = household0
+        await live.refresh()
+        let kept = live.allTransactions[1], doomed = live.allTransactions[0]
+        fake.failures["deleteSpend"] = BackendError.server(500)
+        live.deleteSpend(doomed)
+        live.openAddSpend(for: .partner)
+        live.draft.entry = "20"
+        live.commitSpend()
+        expect(live.spent(from: .partner) == 306, "Someone else's spend counts at once")
+        fake.household.ledgers = [LedgerSummary(ledger: .partner, spent: 306)]
+        await settle { live.addedTransactions.isEmpty && live.allTransactions.contains(doomed) }
+        expect(live.allTransactions.contains(doomed) && live.allTransactions.contains(kept), "A failed delete puts back only what the server still has")
+        expect(live.spent(from: .partner) == 306, "Someone else's spend is not counted again once the server has it")
+        expect(fake.calls.lastIndex(of: "deleteSpend")! < fake.calls.lastIndex(of: "addSpend")!, "Writes reach the server in the order they were made")
+        fake.failures = [:]
+
+        fake.calls = []
+        fake.failures["createGoal"] = URLError(.networkConnectionLost)
+        live.syncError = nil
+        live.saveGoal(GoalDraft(name: "Car", target: "100", monthly: "10"))
+        await settle { live.syncError != nil }
+        expect(!fake.calls.contains("deleteBill"), "A lost reply never deletes the pot of a goal that may exist")
+        fake.failures["createGoal"] = BackendError.server(400)
+        live.syncError = nil
+        live.saveGoal(GoalDraft(name: "Car", target: "100", monthly: "10"))
+        await settle { live.syncError != nil }
+        expect(fake.calls.contains("deleteBill"), "A refused goal takes its pot with it")
+        fake.failures = [:]
+        fake.calls = []
+        live.snapshot.goals = [Goal(id: "g", name: "Car", saved: 5, target: 100, monthly: 50, note: "")]
+        live.adjustGoal("g", by: Goal.step)
+        await settle { !fake.calls.isEmpty }
+        expect(fake.calls.first == "setGoalMonthly", "Nudging a goal never resends what's saved")
+
         let expired = AppState(backend: OfflineBackend(failure: .invalidCredentials), snapshot: MockData.snapshot)
         expired.isAuthenticated = true
         expired.openAddSpend()
@@ -425,13 +480,14 @@ struct ModelRegressionTests {
         bodies = [:]
         try! await http.createGoal(GoalDraft(name: "Car", target: "10", monthly: "1").goal()!)
         try! await http.updateGoal(Goal(id: "g1", name: "Car", saved: 5, target: 10, monthly: 1, note: "", billId: "b1"))
+        try! await http.setGoalMonthly(id: "g1", monthly: 60)
         try! await http.deleteGoal(id: "g1")
         try! await http.deleteSpend(id: "t1")
         var b1 = billDraft("Rent", "900")
         b1.id = "b1"
         b1.dueDay = 28
         try! await http.saveBill(b1.bill()!)
-        expect(Set(bodies.keys) == ["POST /v1/goals", "PUT /v1/goals/g1", "DELETE /v1/goals/g1", "DELETE /v1/transactions/t1", "PUT /v1/bills/b1"], "Writes use the contract paths")
+        expect(Set(bodies.keys) == ["POST /v1/goals", "PUT /v1/goals/g1", "PUT /v1/goals/g1/monthly", "DELETE /v1/goals/g1", "DELETE /v1/transactions/t1", "PUT /v1/bills/b1"], "Writes use the contract paths")
         let goalBody = try! JSONSerialization.jsonObject(with: bodies["PUT /v1/goals/g1"]!) as! [String: Any]
         expect(goalBody["billId"] as? String == "b1" && goalBody["saved"] as? Double == 5, "A goal travels whole, with the pot that funds it")
         let billBody = try! JSONSerialization.jsonObject(with: bodies["PUT /v1/bills/b1"]!) as! [String: Any]
@@ -542,28 +598,53 @@ struct ModelRegressionTests {
     }
 }
 
+@MainActor
+final class FakeServer {
+    var household = HouseholdSnapshot.empty
+    var failures: [String: any Error] = [:]
+    var calls: [String] = []
+    var isHeld = false
+
+    func reach(_ call: String) async throws {
+        calls.append(call)
+        let wasHeld = isHeld
+        while wasHeld && isHeld { try await Task.sleep(nanoseconds: 1_000_000) }
+        if let failure = failures[call] { throw failure }
+    }
+}
+
 struct OfflineBackend: StorBackend {
     var failure = BackendError.server(500)
-    func signIn(email: String, password: String) async throws -> AuthSession { throw failure }
+    var server: FakeServer?
+    private func reach(_ call: String = #function) async throws {
+        guard let server else { throw failure }
+        try await server.reach(String(call.prefix { $0 != "(" }))
+    }
+    func signIn(email: String, password: String) async throws -> AuthSession { try await reach(); return AuthSession(email: email, hasCompletedSetup: true, method: .password) }
     func signUp(email: String, password: String) async throws -> AuthSession { throw failure }
     func signIn(provider: SignInMethod, idToken: String) async throws -> AuthSession { throw failure }
     func lookUpEmail(_ email: String) async throws -> EmailAccount { throw failure }
-    func loadHousehold() async throws -> HouseholdSnapshot { throw failure }
-    func addSpend(_ spend: Transaction) async throws { throw failure }
-    func deleteSpend(id: String) async throws { throw failure }
+    func loadHousehold() async throws -> HouseholdSnapshot {
+        let answer = await server?.household
+        try await reach()
+        return answer!
+    }
+    func addSpend(_ spend: Transaction) async throws { try await reach() }
+    func deleteSpend(id: String) async throws { try await reach() }
     func saveMembers(_ profiles: [MemberProfile]) async throws { throw failure }
     func createInvite() async throws -> Invite { throw failure }
     func joinHousehold(code: String) async throws -> AuthSession { throw failure }
-    func updateGoal(_ goal: Goal) async throws { throw failure }
-    func deleteGoal(id: String) async throws { throw failure }
+    func updateGoal(_ goal: Goal) async throws { try await reach() }
+    func setGoalMonthly(id: String, monthly: Double) async throws { try await reach() }
+    func deleteGoal(id: String) async throws { try await reach() }
     func signOut() async throws { throw failure }
     func restoreSession() async throws -> AuthSession? { throw failure }
     func requestDeletionCode() async throws { throw failure }
     func deleteAccount(_ proof: DeletionProof) async throws { throw failure }
-    func createGoal(_ goal: Goal) async throws { throw failure }
-    func saveBill(_ bill: Bill) async throws { throw failure }
-    func deleteBill(id: String) async throws { throw failure }
-    func loadPlan(month: String) async throws -> BudgetPlan { throw failure }
+    func createGoal(_ goal: Goal) async throws { try await reach() }
+    func saveBill(_ bill: Bill) async throws { try await reach() }
+    func deleteBill(id: String) async throws { try await reach() }
+    func loadPlan(month: String) async throws -> BudgetPlan { try await reach(); return MockData.plan }
     func setTransfer(month: String, key: String, done: Bool) async throws { throw failure }
     func saveBudget(_ settings: BudgetSettings) async throws { throw failure }
     func setTopUpDay(_ day: Int) async throws { throw failure }

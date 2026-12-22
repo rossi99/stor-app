@@ -67,7 +67,8 @@ struct BudgetPlan: Codable, Hashable, Sendable {
         let addInvesting: Double
         let cashEach: Double
         let extraBills: [String]
-        let isShort: Bool
+        /// Pay doesn't cover the month. The server's own flag only means cash is under the cap.
+        var isShort: Bool { cashEach < 0 }
         var id: String { month }
     }
 

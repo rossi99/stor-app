@@ -40,6 +40,17 @@ struct OnboardingView: View {
                 // A new seat keeps what's already typed for everyone else.
                 people = appState.members.map { member in people.first { $0.ledger == member.ledger } ?? MemberDraft(member) }
             }
+            .onChange(of: appState.plan.bills, initial: true) { adoptSavedBills() }
+        }
+    }
+
+    /// Bills saved before setup was interrupted, or by whoever invited you, are edited rather than added again.
+    private func adoptSavedBills() {
+        for i in bills.indices where bills[i].amount.isEmpty {
+            let name = bills[i].name.lowercased()
+            if let saved = appState.plan.bills.first(where: { !$0.isPersonal && $0.name.lowercased() == name }), saved.id != bills[i].id {
+                bills[i] = BillDraft(saved)
+            }
         }
     }
 
@@ -75,6 +86,9 @@ struct OnboardingView: View {
                 if appState.onboardingStep == 0 && people != MemberDraft.drafts(for: appState.members)
                     && !appState.saveMembers(people) { return }
                 if appState.onboardingStep == 1 {
+                    for draft in bills where draft.amount.isEmpty {
+                        if let cleared = appState.plan.bills.first(where: { $0.id == draft.id }) { appState.deleteBill(cleared) }
+                    }
                     // Only what changed, so going back and forth doesn't resend every bill.
                     let changed = bills.filter { draft in
                         !draft.amount.isEmpty && draft.bill()?.amount != appState.plan.bills.first { $0.id == draft.id }?.amount

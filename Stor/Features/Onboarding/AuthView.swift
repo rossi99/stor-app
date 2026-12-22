@@ -243,6 +243,8 @@ struct AuthField: View {
     }
 }
 
+#if DEBUG
 #Preview {
     AuthView().environment(AppState())
 }
+#endif

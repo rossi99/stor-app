@@ -9,13 +9,19 @@ final class AppState {
     private let backend: any StorBackend
     private let clock: () -> Date
 
-    init(backend: any StorBackend = LocalBackend(), snapshot: HouseholdSnapshot = .empty, plan: BudgetPlan? = nil,
+    init(backend: any StorBackend, snapshot: HouseholdSnapshot = .empty, plan: BudgetPlan? = nil,
          clock: @escaping () -> Date = Date.init) {
         self.backend = backend
         self.snapshot = snapshot
         self.clock = clock
         self.plan = plan ?? .empty(month: BudgetPlan.key(for: clock()))
     }
+
+    #if DEBUG
+    convenience init(snapshot: HouseholdSnapshot = .empty, plan: BudgetPlan? = nil, clock: @escaping () -> Date = Date.init) {
+        self.init(backend: LocalBackend(), snapshot: snapshot, plan: plan, clock: clock)
+    }
+    #endif
 
     // MARK: - Data
 
@@ -61,8 +67,11 @@ final class AppState {
 
     /// Picks up the rest of the household's changes, and a new month, without leaving the screen.
     func refresh() async {
+        guard isAuthenticated, loadState == .loaded else { return }
+        #if DEBUG
         // The offline backend keeps nothing, so reloading it would undo what was just added.
-        guard isAuthenticated, loadState == .loaded, !(backend is LocalBackend) else { return }
+        if backend is LocalBackend { return }
+        #endif
         let month = planMonth, session = session, writes = writeCount
         async let household = backend.loadHousehold()
         async let currentPlan = backend.loadPlan(month: month)

@@ -77,8 +77,8 @@ protocol StorBackend: Sendable {
     func completeSetup() async throws
 }
 
-/// Serves a fixed snapshot and accepts every write without a server.
-/// shortcut: any password signs in, replace with HTTPBackend once the API is deployed.
+#if DEBUG
+/// Serves a fixed snapshot and accepts every write without a server. Any password signs in, so Release never has it.
 struct LocalBackend: StorBackend {
     var snapshot: HouseholdSnapshot = .empty
     var plan: BudgetPlan?
@@ -116,13 +116,15 @@ struct LocalBackend: StorBackend {
     func setHouseholdSize(_ size: Int) async throws {}
     func completeSetup() async throws {}
 }
+#endif
 
 enum BackendConfig {
     /// The Google Cloud iOS OAuth client ID; empty hides Google sign-in.
     static let googleClientID = "147995233320-fv4lcrjtco3t9b43grm90er0223sip8i.apps.googleusercontent.com"
 
-    /// Debug builds take `-useFixtures` or a `STOR_API_URL` environment variable.
-    /// shortcut: Release has no server URL, set one here when the API is deployed.
+    static let serverURL = URL(string: "https://stor-api-nine.vercel.app")!
+
+    /// Debug builds stay off the real server: they take `-useFixtures` or a `STOR_API_URL` environment variable.
     static func live() -> any StorBackend {
         #if DEBUG
         let process = ProcessInfo.processInfo
@@ -132,7 +134,9 @@ enum BackendConfig {
         if let url = process.environment["STOR_API_URL"].flatMap(URL.init(string:)) {
             return HTTPBackend(baseURL: url)
         }
-        #endif
         return LocalBackend()
+        #else
+        return HTTPBackend(baseURL: serverURL)
+        #endif
     }
 }

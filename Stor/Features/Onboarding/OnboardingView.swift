@@ -252,6 +252,8 @@ extension View {
     }
 }
 
+#if DEBUG
 #Preview {
     OnboardingView().environment(AppState())
 }
+#endif

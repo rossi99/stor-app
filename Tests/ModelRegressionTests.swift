@@ -340,6 +340,65 @@ struct ModelRegressionTests {
         await offline.restoreSession()
         expect(!offline.isAuthenticated && !offline.isRestoring, "A session that can't be checked leaves the sign-in gate")
 
+        // Bills already in the plan, recorded again as a spend.
+        let planned = AppState(snapshot: household0, plan: MockData.plan, clock: { noon })
+        let due = planned.plan.bills.first { $0.kind == .bill && !$0.isPersonal && $0.thisMonth > 0 }!
+        func matching(_ amount: Double, _ merchant: String, on ledger: Ledger = .joint) -> Bill? {
+            var d = SpendDraft(); d.entry = MoneyInput.entry(for: amount); d.merchant = merchant; d.ledger = ledger
+            return planned.plannedBill(matching: d)
+        }
+        expect(matching(1.23, "\(due.name.uppercased()) payment")?.id == due.id, "A spend naming a planned bill is caught whatever its amount")
+        expect(matching(due.amount, "")?.amount == due.amount, "A spend for a planned bill's exact amount is caught")
+        expect(matching(1.23, "Corner shop") == nil && matching(1.23, "") == nil, "Everyday spending isn't questioned")
+        expect(matching(1.23, "Groceries") == nil, "Spending from a pot is what the pot is for")
+        expect(matching(1.23, due.name, on: .you) == nil, "A joint bill isn't set aside in your own account")
+
+        // Bills brought in from a spreadsheet.
+        let csv = """
+        ,Groups,,,Frequency,Category
+        ,Bill,Group,Amount,Frequency,Category,Months,This month
+        ,Household & Utilities,,,,,,
+        ,Rent,Household & utilities,"£1,234.50",Monthly,Essential,,"£1,234.50"
+        ,Fuel top-up,Fuel,£60.00,Weekly,Essential,,£240.00
+        ,Car tax,Cars,£20.00,Monthly,Essential,"Jan, sept",£0.00
+        ,Car tax,Cars,£25.00,Monthly,Essential,,£25.00
+        ,"The ""big"" loan",Loans & debts,£36.50,Monthly,Essential,,£36.50
+        ,Window cleaner,Cars,£8.00,Fortnightly,Essential,,
+        ,Mystery,Cars,,Monthly,Essential,,
+        ,,,,,,Total:,"£1,577.62"
+        ,Holiday,Savings pots,£364.00,Monthly,Discretionary,,£364.00
+        ,Cash accounts,,,,,,
+        ,Cash account,£400.00,£400.00,,,,
+        ,Bill,Paid from,Amount,Frequency,Notes,Months,This month
+        ,Console,Ana's cash account,£16.66,Monthly,,,£16.66
+        ,Gym,Sam's cash account,£30.00,Monthly,,,£30.00
+        """
+        let imported = BillSheet(text: csv, existing: [], yourName: "Ana Whitfield")!
+        let bills = imported.added.compactMap { $0.bill() }
+        expect(bills.map(\.name) == ["Rent", "Fuel top-up", "Car tax", "Car tax", "The \"big\" loan", "Holiday", "Console"], "Headings, notes and totals aren't bills")
+        expect(bills.map(\.kind) == [.bill, .pot, .bill, .bill, .loan, .saving, .bill], "A sheet's groups decide what each bill is")
+        expect(bills[0].amount == 1234.5 && bills[1].frequency == .weekly && bills[2].months == [1, 9], "Amounts, timing and months are read as shown")
+        expect(bills[5].group == "Holiday" && bills[5].category == .discretionary, "Each savings pot is its own transfer")
+        expect(bills[6].paidFrom == .you && imported.skipped.map(\.name) == ["Window cleaner", "Mystery", "Gym"],
+               "Your own bills come in, and anything left out is named")
+        let again = BillSheet(text: csv.replacingOccurrences(of: "£25.00,Monthly", with: "£27.00,Monthly"), existing: bills, yourName: "Ana")!
+        expect(again.added.isEmpty && again.unchanged == 6 && again.changed.map(\.was.id) == [bills[3].id]
+               && again.drafts[0].bill()?.amount == 27, "Bringing a sheet in again updates bills instead of copying them")
+        var own = bills[0]; own.dueDay = 3; own.category = .discretionary; own.group = "Flat"
+        let updated = BillSheet(text: "Bill\tAmount\r\nrent\t1,300\r\nTotal\t1,300", existing: [own], yourName: "")!.changed[0].draft.bill()!
+        expect(updated.id == own.id && updated.amount == 1300 && updated.dueDay == 3 && updated.group == "Flat" && updated.category == .discretionary,
+               "Pasted cells update the amount and keep what was set in the app")
+        expect(BillSheet(text: "Rent,900", existing: [], yourName: "") == nil, "A sheet without headings is refused")
+        for bad in ["-5", "0", "lots", "1e3", "9999999"] {
+            let sheet = BillSheet(text: "Bill,Amount\nRent,\(bad)", existing: [], yourName: "")!
+            expect(sheet.drafts.isEmpty && sheet.skipped.count == 1, "An amount that can't be read is left out: \(bad)")
+        }
+        for (frequency, months, reads) in [("Quarterly", "Feb May Aug Nov", true), ("Yearly", "June", true), ("Weekly", "Jan", false),
+                                           ("Quarterly", "Feb", false), ("Monthly", "Smarch", false), ("", "", true)] {
+            let sheet = BillSheet(text: "Bill,Amount,Frequency,Months\nRent,5,\(frequency),\(months)", existing: [], yourName: "")!
+            expect(sheet.added.count == (reads ? 1 : 0), "Timing \(frequency) \(months)")
+        }
+
         // Overlapping loads and writes, against a server that answers when told to.
         let fake = FakeServer()
         fake.household = household0

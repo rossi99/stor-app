@@ -6,25 +6,16 @@ struct WealthView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.money) private var money
 
-    var body: some View {
-        if let netWorth = appState.snapshot.netWorth {
-            content(netWorth)
-        } else {
-            VStack(spacing: 0) {
-                ScreenTitle("Net worth")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .screenInset()
-                    .padding(.top, Spacing.md)
-                    .padding(.bottom, 14)
+    @Environment(\.dismiss) private var dismiss
 
-                ContentUnavailableView {
-                    Label("No net worth yet", systemImage: "chart.line.uptrend.xyaxis")
-                } description: {
-                    Text("Your savings, investments and what you owe will add up here once your accounts are linked.")
-                }
-            }
-            .background(Color.storBackground)
+    var body: some View {
+        VStack(spacing: 0) {
+            BackHeader(title: "Net worth") { dismiss() }
+            if let netWorth = appState.snapshot.netWorth { content(netWorth) } else { Spacer() }
         }
+        .background(Color.storBackground)
+        .navigationBarBackButtonHidden()
+        .toolbar(.hidden, for: .navigationBar)
     }
 
     private func content(_ netWorth: NetWorth) -> some View {

@@ -7,7 +7,7 @@ struct PrivacyView: View {
 
     private let sections: [(String, String)] = [
         ("What Stór stores",
-         "Your email address and a protected form of your password, or, if you sign in with Apple or Google, the account ID and email address they share with Stór. Names and take-home pay you enter for your household. Bills, budget settings, goals, contributions and spending you add. Nothing is read from your bank."),
+         "Your email address and a protected form of your password, or, if you sign in with Apple or Google, the account ID and email address they share with Stór. Names and take-home pay you enter for your household. Bills, budget settings, goals and spending you add. Nothing is read from your bank."),
         ("Why",
          "Only to run your household's budget: working out each month's bills, transfers, 50/30/20 check and forecast. Stór shows no adverts and sells nothing to anyone."),
         ("Who sees it",
@@ -15,7 +15,7 @@ struct PrivacyView: View {
         ("On this phone",
          "Your sign-in is kept in this device's keychain. It is never backed up or synced, and signing out removes it."),
         ("Deleting your account",
-         "Household → Delete account removes your account straight away. If you are the only person in the household, everything in it goes too. Otherwise your personal bills, spending, name and pay are removed and the household keeps its joint bills."),
+         "Household → Delete account removes your account straight away. If you are the only person in the household, everything in it goes too. Otherwise your personal bills, spending, name and pay are removed and the household keeps its joint bills. Nightly backups are kept for 30 days, so deleted data stays in them until then."),
     ]
 
     var body: some View {

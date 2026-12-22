@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Where the month went. Bars are scaled against the largest category, not the
-/// total, so the smaller envelopes stay readable.
+/// total, so the smaller categories stay readable.
 struct RecapCategoriesCard: View {
     let recap: MonthRecap
     @Environment(AppState.self) private var appState

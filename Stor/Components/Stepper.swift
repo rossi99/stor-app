@@ -1,10 +1,10 @@
 import SwiftUI
 
-/// The −/+ pair used to nudge a contribution or a goal. The plus is filled when
+/// The −/+ pair used to nudge a goal's monthly amount. The plus is filled when
 /// it is the encouraged direction, outlined when both directions are equal.
 struct CircleStepper: View {
     var size: CGFloat = 44
-    var context: String = "contribution"
+    let context: String
     var canDecrement = true
     var emphasisePlus: Bool = true
     var onDecrement: () -> Void
@@ -51,7 +51,7 @@ struct PrimaryButton: View {
             Text(title)
                 .storText(15.5, weight: .semibold)
                 .tracking(-0.155)
-                .foregroundStyle(isEnabled ? titleColor : Color.storQuaternaryLabel)
+                .foregroundStyle(isEnabled ? titleColor : Color.storSecondaryLabel)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 14)
                 .frame(minHeight: 52)

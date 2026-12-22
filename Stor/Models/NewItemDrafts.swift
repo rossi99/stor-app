@@ -1,21 +1,63 @@
 import Foundation
 
-/// A shared goal being created. Nothing saved yet counts as £0.
-struct GoalDraft {
+/// A shared goal being added or edited. Nothing saved yet counts as £0.
+struct GoalDraft: Equatable, Identifiable {
+    /// Where its money comes from: a savings pot added with it, one already in the plan, or outside the plan.
+    enum Funding: Hashable { case newPot, pot(String), outside }
+
+    var id = UUID().uuidString
     var name = ""
     var target = ""
     var saved = ""
     var monthly = ""
+    var funding = Funding.newPot
+    private var note = ""
+    private var potID = UUID().uuidString
 
-    var hasContent: Bool { !(name + target + saved + monthly).trimmingCharacters(in: .whitespaces).isEmpty }
+    init(name: String = "", target: String = "", saved: String = "", monthly: String = "", funding: Funding = .newPot) {
+        self.name = name
+        self.target = target
+        self.saved = saved
+        self.monthly = monthly
+        self.funding = funding
+    }
 
-    func goal(id: String = UUID().uuidString) -> Goal? {
+    init(_ goal: Goal) {
+        id = goal.id
+        name = goal.name
+        target = MoneyInput.entry(for: goal.target)
+        saved = MoneyInput.entry(for: goal.saved)
+        monthly = MoneyInput.entry(for: goal.monthly)
+        funding = goal.billId.map(Funding.pot) ?? .outside
+        note = goal.note
+    }
+
+    func goal() -> Goal? {
         let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty,
+        guard !title.isEmpty, title.count <= 100,
               let target = MoneyInput.amount(from: target), target > 0,
-              let saved = saved.isEmpty ? 0 : MoneyInput.amount(from: saved),
-              let monthly = MoneyInput.amount(from: monthly) else { return nil }
-        return Goal(id: id, name: title, saved: saved, target: target, monthly: monthly, note: "")
+              let saved = saved.isEmpty ? 0 : MoneyInput.amount(from: saved) else { return nil }
+        let amount = MoneyInput.amount(from: monthly)
+        let billId: String?
+        switch funding {
+        case .newPot:
+            guard let amount, amount > 0 else { return nil }
+            billId = potID
+        case .pot(let id):
+            billId = id
+        case .outside:
+            guard amount != nil else { return nil }
+            billId = nil
+        }
+        return Goal(id: id, name: title, saved: saved, target: target, monthly: amount ?? 0, note: note, billId: billId)
+    }
+
+    /// The savings pot to add to the plan along with the goal.
+    func newPot() -> Bill? {
+        guard funding == .newPot, let goal = goal() else { return nil }
+        return Bill(id: potID, name: goal.name, group: String(goal.name.prefix(60)), kind: .saving, category: .saving,
+                    amount: goal.monthly, frequency: .monthly, months: [], paidFrom: .joint, dueDay: nil, meta: "",
+                    isEstimated: false, thisMonth: goal.monthly)
     }
 }
 
@@ -40,14 +82,6 @@ struct MemberDraft: Identifiable, Equatable {
     static func drafts(for members: [HouseholdMember]) -> [MemberDraft] { members.map(MemberDraft.init) }
 }
 
-/// A monthly budget for one spending category on one ledger.
-struct EnvelopeDraft {
-    var category: String
-    var budget = ""
-
-    var amount: Double? { MoneyInput.amount(from: budget).flatMap { $0 > 0 ? $0 : nil } }
-}
-
 /// A recurring bill being added or edited. "Specific months" is a monthly bill landing only in `months`.
 struct BillDraft: Equatable, Identifiable {
     enum Schedule: Hashable { case every(Bill.Frequency), specificMonths }
@@ -69,6 +103,14 @@ struct BillDraft: Equatable, Identifiable {
 
     init() {}
 
+    /// A common bill offered during setup, waiting for its amount.
+    init(starter name: String, group: String, kind: Bill.Kind = .bill, category: Bill.Category = .essential) {
+        self.name = name
+        self.group = group
+        self.kind = kind
+        self.category = category
+    }
+
     init(_ bill: Bill) {
         id = bill.id
         name = bill.name
@@ -89,7 +131,10 @@ struct BillDraft: Equatable, Identifiable {
 
     func bill() -> Bill? {
         let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let pot = group.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A spending or savings pot with no other home is its own.
+        let isPot = kind == .pot || kind == .saving
+        let typed = group.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pot = typed.isEmpty && isPot ? String(title.prefix(60)) : typed
         guard !title.isEmpty, title.count <= 100, meta.count <= 100,
               let amount = MoneyInput.amount(from: amount), amount > 0,
               paidFrom != .joint || (!pot.isEmpty && pot.count <= 60),

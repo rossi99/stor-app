@@ -1,7 +1,7 @@
 import Foundation
 
 /// The household's budget sheet rules: 50/30/20 targets, a monthly loan allocation and a per-person cash cap.
-struct BudgetSettings: Codable, Equatable, Sendable {
+struct BudgetSettings: Codable, Hashable, Sendable {
     var essentialPct: Int
     var discretionaryPct: Int
     var savingPct: Int
@@ -13,14 +13,14 @@ struct BudgetSettings: Codable, Equatable, Sendable {
 }
 
 /// One budget month as the server works it out. Money is in major units.
-struct BudgetPlan: Codable, Equatable, Sendable {
-    struct Row: Codable, Equatable, Sendable, Identifiable {
+struct BudgetPlan: Codable, Hashable, Sendable {
+    struct Row: Codable, Hashable, Sendable, Identifiable {
         let name: String
         let amount: Double
         var id: String { name }
     }
 
-    struct Transfer: Codable, Equatable, Sendable, Identifiable {
+    struct Transfer: Codable, Hashable, Sendable, Identifiable {
         enum Kind: String, Codable, Sendable { case payIn, pot, investing, cash }
         let key: String
         let kind: Kind
@@ -33,7 +33,7 @@ struct BudgetPlan: Codable, Equatable, Sendable {
         var id: String { key }
     }
 
-    struct Split: Codable, Equatable, Sendable, Identifiable {
+    struct Split: Codable, Hashable, Sendable, Identifiable {
         enum Status: String, Codable, Sendable { case over, left, spare }
         let category: Bill.Category
         let allocated: Double
@@ -45,14 +45,14 @@ struct BudgetPlan: Codable, Equatable, Sendable {
         var difference: Double { abs(actual - using) }
     }
 
-    struct Biggest: Codable, Equatable, Sendable, Identifiable {
+    struct Biggest: Codable, Hashable, Sendable, Identifiable {
         let id: String
         let name: String
         let group: String
         let amount: Double
     }
 
-    struct CashAccount: Codable, Equatable, Sendable, Identifiable {
+    struct CashAccount: Codable, Hashable, Sendable, Identifiable {
         let ledger: Ledger
         let allowance: Double
         let personalBills: Double
@@ -60,14 +60,15 @@ struct BudgetPlan: Codable, Equatable, Sendable {
         var id: Ledger { ledger }
     }
 
-    struct ForecastMonth: Codable, Equatable, Sendable, Identifiable {
+    struct ForecastMonth: Codable, Hashable, Sendable, Identifiable {
         let month: String
         let bills: Double
         let potsAndSavings: Double
         let addInvesting: Double
         let cashEach: Double
         let extraBills: [String]
-        let isShort: Bool
+        /// Pay doesn't cover the month. The server's own flag only means cash is under the cap.
+        var isShort: Bool { cashEach < 0 }
         var id: String { month }
     }
 

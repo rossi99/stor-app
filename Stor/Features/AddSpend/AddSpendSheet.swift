@@ -9,6 +9,7 @@ struct AddSpendButton: View {
         Button { appState.openAddSpend(for: ledger) } label: {
             Label(typeSize.isAccessibilitySize ? "Add" : "Add spend", systemImage: "plus")
                 .storText(14, weight: .semibold)
+                .fixedSize()
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .frame(minHeight: 44)
@@ -51,6 +52,16 @@ struct AddSpendSheet: View {
                         }
                     }
 
+                    if let effect {
+                        Text(effect.text)
+                            .storText(16, weight: .medium)
+                            .foregroundStyle(effect.isOver ? Color.storNegative : Color.storAccent)
+                            .contentTransition(.numericText())
+                    }
+
+                    Text("Leave out bills already in your plan. That money is set aside.")
+                        .storText(14).foregroundStyle(Color.storSecondaryLabel)
+
                     TextField("Merchant or note (optional)", text: $state.draft.merchant)
                         .focused($focusedField, equals: .merchant)
                         .storText(17)
@@ -59,7 +70,7 @@ struct AddSpendSheet: View {
 
                     VStack(alignment: .leading, spacing: Spacing.sm) {
                         Text("Category").storText(15, weight: .medium)
-                        ChipRow(options: SpendDraft.categories, selection: $state.draft.category) { $0 }
+                        ChipRow(options: appState.categories(for: appState.draft.ledger), selection: $state.draft.category) { $0 }
                             .padding(.horizontal, -Spacing.screen)
                     }
 
@@ -87,8 +98,6 @@ struct AddSpendSheet: View {
                         }
                         .accessibilityLabel("Paid from")
                         .accessibilityValue(accountName(appState.draft.ledger))
-                        Text("This expense counts towards the selected account’s budget.")
-                            .storText(14).foregroundStyle(Color.storSecondaryLabel)
                     }
 
                     if appState.draft.showsSplit {
@@ -98,6 +107,11 @@ struct AddSpendSheet: View {
                 .padding(Spacing.screen)
             }
             .scrollDismissesKeyboard(.interactively)
+            .onAppear { focusedField = .amount }
+            .onChange(of: appState.draft.ledger) { _, ledger in
+                let options = appState.categories(for: ledger)
+                if !options.contains(appState.draft.category) { appState.draft.category = options[0] }
+            }
             .background(Color.storBackground)
             .navigationTitle("New spend")
             .navigationBarTitleDisplayMode(.inline)
@@ -107,10 +121,6 @@ struct AddSpendSheet: View {
                         if appState.draft.hasContent { showsDiscardConfirmation = true }
                         else { appState.cancelAddSpend() }
                     }
-                }
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button("Done") { focusedField = nil }
                 }
             }
             .safeAreaInset(edge: .bottom) {
@@ -132,13 +142,32 @@ struct AddSpendSheet: View {
         }
     }
 
+    /// What this spend would leave, before it's saved.
+    private var effect: (text: String, isOver: Bool)? {
+        let draft = appState.draft
+        guard draft.isValid else { return nil }
+        let left: Double, place: String
+        if draft.ledger == .joint {
+            guard let pot = appState.pots.first(where: { $0.name == draft.category }) else {
+                return ("There’s no pot for this, so it comes out of the others.", false)
+            }
+            (left, place) = (pot.remaining - draft.amount, pot.name)
+        } else {
+            let model = appState.safeToSpend(for: draft.ledger)
+            guard !model.isEmpty else { return nil }
+            (left, place) = (model.remaining - draft.amount, accountName(draft.ledger))
+        }
+        return left < 0 ? ("Takes \(place) \(money(-left)) over", true) : ("Leaves \(money(left)) in \(place)", false)
+    }
+
     private func accountName(_ ledger: Ledger) -> String {
         ledger == .joint ? "Joint pot" : "\(appState.member(ledger).possessive) account"
     }
 
     private var splitCard: some View {
         @Bindable var state = appState
-        return VStack(alignment: .leading, spacing: Spacing.md) {
+        return DisclosureGroup {
+          VStack(alignment: .leading, spacing: Spacing.md) {
             LabeledContent("Paid by") {
                 Picker("Paid by", selection: $state.draft.paidBy) {
                     ForEach(appState.members) { member in
@@ -173,6 +202,12 @@ struct AddSpendSheet: View {
                 Text("\(appState.partner.firstName): \(100 - appState.draft.splitPercent)% · \(appState.draft.partnerShare(money))")
             }
             .storText(15)
+          }
+          .padding(.top, Spacing.md)
+        } label: {
+            Text("Who it was for").storText(16, weight: .medium)
+                .foregroundStyle(Color.storInk)
+                .frame(minHeight: 32)
         }
         .padding(Spacing.lg)
         .storCard()

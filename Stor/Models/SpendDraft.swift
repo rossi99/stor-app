@@ -49,7 +49,7 @@ struct SpendDraft {
         return Transaction(
             date: date,
             title: merchant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? "Card payment · \(category)" : merchant.trimmingCharacters(in: .whitespacesAndNewlines),
+                ? "Card payment" : merchant.trimmingCharacters(in: .whitespacesAndNewlines),
             category: category,
             amount: -amount,
             actor: actor,

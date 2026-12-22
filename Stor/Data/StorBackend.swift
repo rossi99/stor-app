@@ -59,26 +59,26 @@ protocol StorBackend: Sendable {
     func deleteAccount(_ proof: DeletionProof) async throws
     func loadHousehold() async throws -> HouseholdSnapshot
     func addSpend(_ spend: Transaction) async throws
-    func saveContributions(_ contributions: [Ledger: Double]) async throws
+    func deleteSpend(id: String) async throws
     func saveMembers(_ profiles: [MemberProfile]) async throws
     func createInvite() async throws -> Invite
     func joinHousehold(code: String) async throws -> AuthSession
-    func setGoalMonthly(id: String, monthly: Double) async throws
     func createGoal(_ goal: Goal) async throws
-    func setEnvelopeBudget(ledger: Ledger, name: String, budget: Double) async throws
+    func updateGoal(_ goal: Goal) async throws
+    func setGoalMonthly(id: String, monthly: Double) async throws
+    func deleteGoal(id: String) async throws
     func saveBill(_ bill: Bill) async throws
     func deleteBill(id: String) async throws
     func loadPlan(month: String) async throws -> BudgetPlan
     func setTransfer(month: String, key: String, done: Bool) async throws
     func saveBudget(_ settings: BudgetSettings) async throws
-    func setLinkedAccounts(_ ids: Set<String>) async throws
     func setTopUpDay(_ day: Int) async throws
     func setHouseholdSize(_ size: Int) async throws
     func completeSetup() async throws
 }
 
-/// Serves a fixed snapshot and accepts every write without a server.
-/// shortcut: any password signs in, replace with HTTPBackend once the API is deployed.
+#if DEBUG
+/// Serves a fixed snapshot and accepts every write without a server. Any password signs in, so Release never has it.
 struct LocalBackend: StorBackend {
     var snapshot: HouseholdSnapshot = .empty
     var plan: BudgetPlan?
@@ -99,30 +99,32 @@ struct LocalBackend: StorBackend {
     func deleteAccount(_ proof: DeletionProof) async throws {}
     func loadHousehold() async throws -> HouseholdSnapshot { snapshot }
     func addSpend(_ spend: Transaction) async throws {}
-    func saveContributions(_ contributions: [Ledger: Double]) async throws {}
+    func deleteSpend(id: String) async throws {}
     func saveMembers(_ profiles: [MemberProfile]) async throws {}
     func createInvite() async throws -> Invite { Invite(code: "DEMO-CODE", expiresAt: Date().addingTimeInterval(48 * 3600)) }
     func joinHousehold(code: String) async throws -> AuthSession { throw BackendError.notFound }
-    func setGoalMonthly(id: String, monthly: Double) async throws {}
     func createGoal(_ goal: Goal) async throws {}
-    func setEnvelopeBudget(ledger: Ledger, name: String, budget: Double) async throws {}
+    func updateGoal(_ goal: Goal) async throws {}
+    func setGoalMonthly(id: String, monthly: Double) async throws {}
+    func deleteGoal(id: String) async throws {}
     func saveBill(_ bill: Bill) async throws {}
     func deleteBill(id: String) async throws {}
     func loadPlan(month: String) async throws -> BudgetPlan { plan ?? .empty(month: month) }
     func setTransfer(month: String, key: String, done: Bool) async throws {}
     func saveBudget(_ settings: BudgetSettings) async throws {}
-    func setLinkedAccounts(_ ids: Set<String>) async throws {}
     func setTopUpDay(_ day: Int) async throws {}
     func setHouseholdSize(_ size: Int) async throws {}
     func completeSetup() async throws {}
 }
+#endif
 
 enum BackendConfig {
     /// The Google Cloud iOS OAuth client ID; empty hides Google sign-in.
     static let googleClientID = "147995233320-fv4lcrjtco3t9b43grm90er0223sip8i.apps.googleusercontent.com"
 
-    /// Debug builds take `-useFixtures` or a `STOR_API_URL` environment variable.
-    /// shortcut: Release has no server URL, set one here when the API is deployed.
+    static let serverURL = URL(string: "https://stor-api-nine.vercel.app")!
+
+    /// Debug builds stay off the real server: they take `-useFixtures` or a `STOR_API_URL` environment variable.
     static func live() -> any StorBackend {
         #if DEBUG
         let process = ProcessInfo.processInfo
@@ -132,7 +134,9 @@ enum BackendConfig {
         if let url = process.environment["STOR_API_URL"].flatMap(URL.init(string:)) {
             return HTTPBackend(baseURL: url)
         }
-        #endif
         return LocalBackend()
+        #else
+        return HTTPBackend(baseURL: serverURL)
+        #endif
     }
 }

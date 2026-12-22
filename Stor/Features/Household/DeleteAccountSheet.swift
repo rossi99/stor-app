@@ -21,7 +21,7 @@ struct DeleteAccountSheet: View {
                 Section {
                     Text(sharesHousehold
                          ? "Your account, your cash-account bills, personal spending, name and pay are deleted. Your household keeps its joint bills and plan, and your seat opens for a new invite."
-                         : "Your account and your whole household are deleted: every bill, goal, contribution and spend. This can’t be undone.")
+                         : "Your account and your whole household are deleted: every bill, goal and spend. This can’t be undone.")
                 }
                 Section {
                     if appState.signInMethod == .password {

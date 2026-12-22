@@ -42,32 +42,44 @@ struct ModelRegressionTests {
         expect(draft.asTransaction().actor == .partner, "Joint expenses retain the selected payer")
         expect(draft.asTransaction().title == "Coffee shop", "Merchant is trimmed and retained")
 
-        let state = AppState(snapshot: MockData.snapshot)
+        // A mid-month clock keeps every sample spend inside the plan's month, whatever day the checks run.
+        let noon = MonthCalendar(date: Date()).date(onDay: 15)
+        func spend(_ amount: Double, _ category: String, on ledger: Ledger = .joint, date: Date? = nil) -> Transaction {
+            var d = SpendDraft(); d.entry = "\(amount)"; d.category = category; d.ledger = ledger
+            return d.asTransaction(date: date ?? noon)
+        }
+        var household0 = MockData.snapshot
+        household0.transactions = [spend(100, "groceries"), spend(20, "Health"), spend(30, "Other", on: .you),
+                                   spend(500, "Groceries", date: MonthCalendar(date: noon).adding(months: -1))]
+        let state = AppState(snapshot: household0, plan: MockData.plan, clock: { noon })
         state.ledger = .joint
+        let groceries = { state.pots.first { $0.name == "Groceries" }! }
+        expect(groceries().budget == 520 && close(groceries().spent, 100), "A pot counts this month's joint spending in its name, whatever its case")
+        expect(state.pots.first { $0.name == "Fuel" }?.budget == 140, "A weekly pot is worth four weeks, as in the plan")
+        expect(close(state.unplannedSpending, 20), "Joint spending outside the pots stays visible")
+        expect(close(state.safeToSpend.planned, 820) && close(state.safeToSpend.remaining, 700), "What's left is the pots less all joint spending")
         let initialBalance = state.safeToSpend.remaining
-        let initialSpent = state.spentTotal
-        let grocerySpend = state.envelopes.first { $0.name == "Groceries" }!.spent
         state.openAddSpend()
         state.draft.entry = "12.34"
         state.draft.category = "Groceries"
         state.commitSpend()
         expect(state.addedTransactions.count == 1, "Commit adds exactly one transaction")
         expect(close(state.safeToSpend.remaining, initialBalance - 12.34), "Safe-to-spend must reflect the expense")
-        expect(close(state.spentTotal, initialSpent + 12.34), "Budget totals must reflect the expense")
-        expect(close(state.envelopes.first { $0.name == "Groceries" }!.spent, grocerySpend + 12.34), "Correct category updates")
-        expect(state.selectedTab == .ledger && !state.isAddingSpend, "Commit reveals the saved entry")
+        expect(close(groceries().spent, 112.34), "Correct pot updates")
+        expect(state.selectedTab == .spending && !state.isAddingSpend, "Commit reveals the saved entry")
         state.commitSpend()
         expect(state.addedTransactions.count == 1, "A reset draft must not create a duplicate")
 
         state.ledger = .you
-        expect(close(state.safeToSpend.remaining, 317), "Joint spending must not reduce personal balance")
+        expect(close(state.safeToSpend.remaining, 632), "Personal safe to spend is plan cash less personal bills and spending")
+        expect(state.safeToSpend.perDay(daysLeft: 10) == 63, "The daily figure rounds down")
+        expect(close(state.safeToSpend(for: .partner).remaining, 369), "Someone else's spending counts from the total the server sends")
         state.openAddSpend()
         expect(state.draft.ledger == .you, "New spend starts in the selected ledger")
         state.draft.entry = "0.01"
         state.draft.category = "Other"
         state.commitSpend()
-        expect(close(state.safeToSpend.remaining, 316.99), "Personal expense reduces its own balance")
-        expect(state.envelopes.contains { $0.name == "Other" && close($0.spent, 0.01) && $0.budget == 0 }, "Unbudgeted spending must remain visible")
+        expect(close(state.safeToSpend.remaining, 631.99), "Personal expense reduces its own balance")
         state.openAddSpend()
         state.draft.entry = "40"
         state.cancelAddSpend()
@@ -75,10 +87,22 @@ struct ModelRegressionTests {
         state.draft.entry = "-30"
         state.commitSpend()
         expect(state.addedTransactions.count == 2, "Invalid spending must never commit")
-        state.ledger = .joint
-        expect(state.priorityEnvelopes.first?.name == "Eating out", "Overspent category is surfaced first")
-        expect(state.homeEnvelopes.allSatisfy(\.isOver), "Attention card must exclude fully paid categories")
-        expect(Envelope(name: "Other", spent: 1, budget: 0, detail: "", pace: "").fraction == 1, "Unbudgeted spending must not show an empty track")
+        expect(state.categories(for: .joint).prefix(3) == ["Eating out", "Fuel", "Groceries"]
+               && state.categories(for: .joint).filter { $0 == "Groceries" }.count == 1, "Joint spends offer the plan's pots first, once each")
+        expect(state.categories(for: .you) == SpendDraft.categories, "Personal spends keep the standard categories")
+        state.deleteSpend(state.allTransactions.first { $0.category == "groceries" }!)
+        expect(close(groceries().spent, 12.34), "Deleting a spend gives the money back to its pot")
+        let sams = spend(5, "Other", on: .partner)
+        state.addedTransactions.append(sams)
+        state.deleteSpend(sams)
+        expect(state.addedTransactions.contains(sams), "Another person's spend can't be deleted")
+        state.addedTransactions.removeAll { $0.id == sams.id }
+        state.addedTransactions.append(spend(900, "Eating out"))
+        expect(state.pots.first?.name == "Eating out" && state.pots[0].isOver && state.safeToSpend(for: .joint).remaining < 0, "An overspent pot comes first")
+        expect(state.safeToSpend(for: .joint).perDay(daysLeft: 10) == nil, "No daily figure once the money is gone")
+        state.addedTransactions.removeLast()
+        expect(Envelope(name: "Other", spent: 1, budget: 0).fraction == 1, "Unbudgeted spending must not show an empty track")
+        expect(close(state.plan.flow.reduce(0) { $0 + $1.amount }, state.plan.income), "Every pound of pay has a place in the plan")
         let september = MonthCalendar(date: Calendar(identifier: .gregorian)
             .date(from: DateComponents(year: 2026, month: 9, day: 14))!)
         expect(september.startOffset == 1, "September 2026 starts in Tuesday's column")
@@ -97,36 +121,11 @@ struct ModelRegressionTests {
         state.draft.merchant = "  "
         expect(!state.draft.hasContent, "Whitespace alone is not meaningful work")
 
-        let originalContribution = state.potContribution
-        var contributions = ContributionDraft(members: state.members)
-        expect(contributions.isValid && !contributions.hasChanges, "A fresh contribution draft matches the household")
-        contributions.entries[.you] = "1975.25"
-        expect(close(state.potContribution, originalContribution), "Editing must not change balances before save")
-        contributions.entries[.partner] = "bad input"
-        expect(!contributions.isValid && contributions.total == nil, "Invalid edits must not show a stale total")
-        expect(!state.saveContributions(contributions), "Invalid contribution drafts cannot save")
-        expect(close(state.potContribution, originalContribution), "An invalid save must leave every member unchanged")
-        contributions.entries[.partner] = "0"
-        expect(contributions.isValid, "Zero is a valid monthly contribution")
-        expect(state.saveContributions(contributions), "A valid contribution draft saves")
-        expect(close(state.potContribution, 1975.25), "Save applies both contributions together")
-        contributions = ContributionDraft(members: state.members)
-        contributions.adjust(.partner, by: -50)
-        expect(contributions.entries[.partner] == "0.00", "Contribution decrement stops at zero")
-        contributions.entries[.you] = "999999.99"
-        contributions.adjust(.you, by: 50)
-        expect(contributions.entries[.you] == "999999.99", "Contribution increment respects the maximum")
-        contributions.entries[.you] = "1.234"
-        contributions.adjust(.you, by: 50)
-        expect(contributions.entries[.you] == "1.234", "Steppers do not silently replace invalid input")
-        expect(!state.saveContributions(ContributionDraft(members: [])), "A mismatched household draft cannot save")
-
         let household = AppState()
         expect(household.householdSize == 2 && household.ledgers == [.you, .joint, .partner], "A new household is two people")
         household.ledger = .partner
         household.householdSize = 4
         expect(household.ledgers == [.you, .joint, .partner, .third, .fourth], "Growing adds ledgers in household order")
-        expect(household.householdSummary == "Four personal accounts + one joint pot", "Summary counts the people")
         household.openAddSpend(for: .joint)
         expect(!household.draft.showsSplit && household.draft.asTransaction().splitPercent == nil, "No you/partner split beyond two people")
         household.cancelAddSpend()
@@ -136,59 +135,86 @@ struct ModelRegressionTests {
         household.householdSize = 1
         expect(household.ledgers == [.you, .joint] && household.members.map(\.ledger) == [.you], "A household of one keeps only you and the pot")
         expect(household.ledger == .joint && household.feedFilter == nil, "Selections on a removed ledger fall back")
-        expect(household.householdSummary == "One personal account + one joint pot", "Summary is singular for one")
-        household.ledger = .you
-        household.openAddSpend()
-        household.draft.entry = "5"
-        household.commitSpend()
-        expect(household.safeToSpend.caption == "Personal allowance.", "Nobody else to see a solo allowance")
         household.householdSize = 0
         expect(household.householdSize == 1, "Fewer than one person is refused")
 
         let empty = AppState()
-        expect(empty.safeToSpend.isEmpty && empty.envelopes.isEmpty && empty.upcomingBills.isEmpty, "A new household has nothing to show")
+        expect(empty.safeToSpend.isEmpty && empty.pots.isEmpty && empty.lessons.isEmpty && !empty.hasPlan && empty.upcomingBills.isEmpty, "A new household has nothing to show")
         expect(empty.recap == nil && empty.snapshot.netWorth == nil, "A new household has no recap or net worth")
         expect(empty.name(for: .you) == "You" && empty.name(for: .partner) == "Partner", "Unnamed members read generically")
         expect(empty.you.possessive == "Your" && empty.partner.possessive == "Partner’s", "Possessives stay grammatical without names")
-        empty.saveContributions({ var d = ContributionDraft(members: empty.members); d.entries[.you] = "100"; return d }())
-        expect(!empty.safeToSpend.isEmpty && close(empty.safeToSpend.remaining, 100), "Contributions fund an otherwise empty pot")
         empty.openAddSpend()
         empty.draft.entry = "12"
         empty.commitSpend()
-        expect(empty.envelopes.first?.name == "Groceries" && empty.envelopes.first?.budget == 0, "First spend creates an unbudgeted envelope")
+        expect(close(empty.unplannedSpending, 12) && close(empty.safeToSpend.remaining, -12), "A spend with no pot is unplanned, not lost")
         expect(empty.transactionGroups.first?.label.hasPrefix("Today · ") == true, "A new spend groups under today")
 
-        var goalDraft = GoalDraft(name: "  House deposit ", target: "20000", saved: "", monthly: "250")
+        let goalDraft = GoalDraft(name: "  House deposit ", target: "20000", monthly: "250")
         expect(goalDraft.goal()?.name == "House deposit" && goalDraft.goal()?.saved == 0, "A goal trims its name and starts from nothing")
-        for (target, monthly) in [("0", "250"), ("", "250"), ("abc", "250"), ("20000", ""), ("20000", "-5")] {
+        for (target, monthly) in [("0", "250"), ("", "250"), ("abc", "250"), ("20000", ""), ("20000", "-5"), ("20000", "0")] {
             expect(GoalDraft(name: "Car", target: target, monthly: monthly).goal() == nil, "Reject goal \(target)/\(monthly)")
         }
         expect(GoalDraft(name: "  ", target: "100", monthly: "50").goal() == nil, "A goal needs a name")
-        expect(!GoalDraft().hasContent && GoalDraft(target: "1").hasContent, "Any typed goal field is protected")
-        expect(empty.createGoal(goalDraft) && empty.goals.count == 1 && empty.goals[0].monthsToGo == 80, "A valid goal is added")
-        goalDraft.target = "0"
-        expect(!empty.createGoal(goalDraft) && empty.goals.count == 1, "An invalid goal never saves")
+        expect(GoalDraft(name: "Car", target: "100", monthly: "0", funding: .outside).goal() != nil, "A goal outside the plan can be paused")
+        expect(empty.saveGoal(goalDraft) && empty.goals.count == 1 && empty.goals[0].monthsToGo == 80, "A valid goal is added")
+        expect(empty.plan.bills.count == 1 && empty.plan.bills[0].kind == .saving && empty.plan.bills[0].id == empty.goals[0].billId,
+               "A new goal brings its own savings pot into the plan")
+        empty.adjustGoal(empty.goals[0].id, by: 50)
+        expect(empty.goals[0].monthly == 300 && empty.plan.bills[0].amount == 300, "Adjusting a goal changes what payday sends to it")
+        let pot = empty.plan.bills[0]
+        expect(empty.fundingPots(for: "another").isEmpty && empty.fundingPots(for: empty.goals[0].id) == [pot], "A pot funds one goal only")
+        expect(!empty.saveGoal(GoalDraft(name: "Car", target: "10", funding: .pot(pot.id))) && empty.goals.count == 1, "A taken pot is refused")
+        var renamed = GoalDraft(empty.goals[0])
+        renamed.saved = "20000"
+        expect(empty.saveGoal(renamed) && empty.goals.count == 1 && empty.goals[0].saved == 20000 && empty.goals[0].monthsToGo == 0
+               && empty.plan.bills.count == 1, "Editing a goal replaces it without another pot")
+        var weeklyPot = BillDraft(pot)
+        weeklyPot.schedule = .every(.weekly)
+        empty.saveBill(weeklyPot)
+        expect(!empty.canAdjust(empty.goals[0]) && empty.goals[0].monthly == 1200, "A weekly pot is changed from its bill")
+        empty.deleteBill(pot)
+        expect(empty.goals.count == 1 && empty.goals[0].billId == nil, "Deleting the pot keeps the goal")
+        empty.deleteGoal(empty.goals[0])
+        expect(empty.goals.isEmpty, "A goal can be deleted")
+        empty.saveGoal(GoalDraft(name: "Trip", target: "100", monthly: "50"))
+        empty.deleteGoal(empty.goals[0], withPot: true)
+        expect(empty.goals.isEmpty && empty.plan.bills.isEmpty, "Deleting a goal can take its pot with it")
 
-        empty.ledger = .joint
-        expect(empty.unbudgetedCategories == SpendDraft.categories, "A new ledger can budget every category")
-        expect(!empty.createEnvelope(EnvelopeDraft(category: "Groceries", budget: "0")), "A zero budget is rejected")
-        expect(!empty.createEnvelope(EnvelopeDraft(category: "Pets", budget: "50")), "Only spend categories become envelopes")
-        expect(empty.createEnvelope(EnvelopeDraft(category: "Groceries", budget: "300")), "An envelope saves on an empty ledger")
-        expect(empty.envelopes.count == 1 && empty.envelopes[0].budget == 300 && close(empty.envelopes[0].spent, 12),
-               "A new budget absorbs earlier unbudgeted spending")
-        expect(close(empty.leftTotal, 288) && !empty.unbudgetedCategories.contains("Groceries"), "Budgeted categories leave the picker")
-        expect(!empty.createEnvelope(EnvelopeDraft(category: "Groceries", budget: "10")), "A category cannot be budgeted twice")
-        empty.ledger = .you
-        expect(empty.envelopes.isEmpty && empty.unbudgetedCategories.contains("Groceries"), "Envelopes belong to one ledger")
-        expect(empty.createEnvelope(EnvelopeDraft(category: "Transport", budget: "80")) && empty.envelopes.count == 1, "A personal envelope saves")
-        empty.ledger = .joint
-        expect(empty.envelopes.count == 1, "A personal envelope stays out of the pot")
+        let gbp = MoneyFormatter()
+        let lessons = Lesson.all(plan: MockData.plan, goals: MockData.goals, money: gbp)
+        expect(lessons.map(\.topic) == Lesson.Topic.allCases, "A full plan has every lesson")
+        // Essentials: 2,242 of home bills, 520 of groceries, 35 × 52 ÷ 12 of fuel and 800 ÷ 12 of car bills.
+        expect(close(MockData.plan.essentialsPerMonth, 2242 + 520 + 35 * 52 / 12 + 800 / 12), "Essentials spread yearly bills over the year")
+        let topics = Dictionary(uniqueKeysWithValues: lessons.map { ($0.topic, $0) })
+        expect(topics[.weekly]?.figure == "£140", "Weekly costs miss four weeks a year")
+        expect(topics[.smallBills]?.figure == "£996" && topics[.smallBills]?.text.hasPrefix("Gym, Streaming and Music cost £83") == true, "Small bills add up over a year")
+        expect(topics[.heavyMonth]?.text.contains("Putting £67 a month aside") == true && topics[.heavyMonth]?.isUrgent == false, "One-off bills are levelled over twelve months")
+        expect(topics[.safetyNet]?.text.contains("£700 a month") == true, "The safety net compares with what is saved now")
+        let net = Goal(id: "n", name: "safety net", saved: MockData.plan.essentialsPerMonth * 2, target: 9000, monthly: 0, note: "")
+        expect(Lesson.all(plan: MockData.plan, goals: [net], money: gbp).first { $0.topic == .safetyNet }?.text.contains("2.0 months") == true,
+               "A safety-net goal is measured in months of essentials")
+        expect(Lesson.all(plan: .empty(month: "2027-01"), goals: [], money: gbp).isEmpty, "Nothing to teach from an empty plan")
+        expect(!Lesson.all(plan: MockData.plan, goals: [], money: MoneyFormatter(privacyMode: true)).contains { $0.text.contains("£") || $0.figure.contains("£") },
+               "Hidden balances stay hidden in lessons")
+        var shortPlan = MockData.plan
+        shortPlan.forecast[5] = .init(month: "2027-03", bills: 9000, potsAndSavings: 0, addInvesting: 0, cashEach: -10, extraBills: [])
+        let shortLesson = Lesson.featured(Lesson.all(plan: shortPlan, goals: [], money: gbp), on: noon)
+        expect(shortLesson?.isUrgent == true && shortLesson?.figure == "March", "A month that doesn't add up leads on Home")
+        var cappedPlan = MockData.plan
+        cappedPlan.forecast[1] = .init(month: "2027-01", bills: 10, potsAndSavings: 0, addInvesting: 0, cashEach: 500, extraBills: [])
+        expect(!Lesson.all(plan: cappedPlan, goals: [], money: gbp).contains(where: \.isUrgent), "Cash under the cap is not pay falling short")
+        expect(close(Lesson.futureValue(monthly: 100, yearlyRate: 0, years: 10), 12_000), "No growth is just what you paid in")
+        expect(abs(Lesson.futureValue(monthly: 100, yearlyRate: 0.06, years: 10) - 16_387.93) < 0.01, "Growth compounds monthly")
+        expect(Lesson.monthName("2027-12") == "December" && Lesson.monthName("2027-01") == "January", "Month keys read as names")
 
         func billDraft(_ name: String, _ amount: String, group: String = "Home") -> BillDraft {
             var d = BillDraft(); d.name = name; d.amount = amount; d.group = group; return d
         }
         expect(billDraft("Rent", "0").bill() == nil && billDraft("", "5").bill() == nil, "A bill needs a name and an amount")
         expect(billDraft("Rent", "900", group: " ").bill() == nil, "A joint bill needs a pot")
+        var lonePot = billDraft("Groceries", "400", group: "")
+        lonePot.kind = .pot
+        expect(lonePot.bill()?.group == "Groceries", "A spending pot with no group is its own")
         var monthsOnly = billDraft("Car tax", "20", group: "Cars")
         monthsOnly.schedule = .specificMonths
         expect(monthsOnly.bill() == nil, "Specific months needs at least one month")
@@ -234,14 +260,14 @@ struct ModelRegressionTests {
         person.name = String(repeating: "a", count: 61)
         expect(!person.isValid, "Names stop at 60 characters")
         person.name = "  Ana Whitfield "
-        expect(empty.hasOpenSeat && empty.saveMembers([person]) && empty.you.name == "Ana Whitfield"
+        expect(empty.canInvite && empty.saveMembers([person]) && empty.you.name == "Ana Whitfield"
                && empty.you.initials == "AW" && empty.you.netPay == 3580, "Saving a member updates name, initials and pay")
         expect(!empty.saveMembers([]) && !empty.saveMembers([{ var d = person; d.pay = "x"; return d }()]), "Invalid member edits never save")
         let joinError = await empty.joinHousehold(code: "ABCD-EFGH")
         expect(joinError == BackendError.notFound.message, "Offline, a join explains why it failed")
 
         await empty.signUp(email: "a@b.c", password: "password1")
-        empty.createGoal(GoalDraft(name: "Car", target: "10", monthly: "1"))
+        empty.saveGoal(GoalDraft(name: "Car", target: "10", monthly: "1"))
         empty.selectedTab = .goals
         empty.feedFilter = .you
         empty.signOut()
@@ -252,7 +278,7 @@ struct ModelRegressionTests {
         func settle(_ condition: () -> Bool) async {
             for _ in 0..<200 where !condition() { try? await Task.sleep(nanoseconds: 5_000_000) }
         }
-        let offline = AppState(backend: OfflineBackend(), snapshot: MockData.snapshot)
+        let offline = AppState(backend: OfflineBackend(), snapshot: MockData.snapshot, plan: MockData.plan)
         offline.openAddSpend()
         offline.draft.entry = "5"
         offline.commitSpend()
@@ -262,30 +288,26 @@ struct ModelRegressionTests {
         let monthly = offline.goals[0].monthly
         offline.adjustGoal(offline.goals[0].id, by: Goal.step)
         await settle { offline.syncError != nil }
-        expect(offline.goals[0].monthly == monthly, "A refused goal change rolls back")
-        offline.syncError = nil
-        let pot = offline.potContribution
-        var refused = ContributionDraft(members: offline.members)
-        refused.entries[.you] = "1"
-        offline.saveContributions(refused)
-        await settle { offline.syncError != nil }
-        expect(close(offline.potContribution, pot), "Refused contributions roll back")
+        expect(offline.goals[0].monthly == monthly && offline.plan == MockData.plan, "A refused goal change rolls back")
         offline.syncError = nil
         offline.householdSize = 1
         await settle { offline.syncError != nil }
         expect(offline.members.map(\.ledger) == [.you, .partner], "A refused household size rolls back")
         offline.syncError = nil
         let goalCount = offline.goals.count
-        offline.createGoal(GoalDraft(name: "Car", target: "5000", monthly: "100"))
+        offline.saveGoal(GoalDraft(name: "Car", target: "5000", monthly: "100"))
         await settle { offline.syncError != nil }
-        expect(offline.goals.count == goalCount, "A refused goal is removed")
+        expect(offline.goals.count == goalCount && offline.plan == MockData.plan, "A refused goal is removed with its pot")
         offline.syncError = nil
-        offline.ledger = .partner
-        let category = offline.unbudgetedCategories[0]
-        let envelopeCount = offline.envelopes.count
-        offline.createEnvelope(EnvelopeDraft(category: category, budget: "50"))
+        offline.deleteGoal(offline.goals[0], withPot: true)
         await settle { offline.syncError != nil }
-        expect(offline.envelopes.count == envelopeCount && offline.unbudgetedCategories.contains(category), "A refused envelope is removed")
+        expect(offline.goals.count == goalCount && offline.plan == MockData.plan, "A refused goal delete puts both back")
+        offline.syncError = nil
+        let spends = offline.allTransactions
+        offline.deleteSpend(spends[0])
+        expect(offline.allTransactions.count == spends.count - 1, "A deleted spend goes at once")
+        await settle { offline.syncError != nil }
+        expect(offline.allTransactions == spends, "A refused spend delete puts it back")
         offline.syncError = nil
         let named = offline.you.name
         offline.saveMembers([{ var d = MemberDraft(offline.you); d.name = "Someone else"; return d }()])
@@ -317,6 +339,58 @@ struct ModelRegressionTests {
                "A failed email check explains why and stays on the email step")
         await offline.restoreSession()
         expect(!offline.isAuthenticated && !offline.isRestoring, "A session that can't be checked leaves the sign-in gate")
+
+        // Overlapping loads and writes, against a server that answers when told to.
+        let fake = FakeServer()
+        fake.household = household0
+        let live = AppState(backend: OfflineBackend(server: fake), plan: MockData.plan, clock: { noon })
+        await live.signIn(email: "a@b.c", password: "secret")
+        fake.isHeld = true
+        let slow = Task { await live.refresh() }
+        await settle { fake.calls.last == "loadHousehold" }
+        live.signOut()
+        fake.isHeld = false
+        var second = HouseholdSnapshot.empty
+        second.name = "Second"
+        fake.household = second
+        await live.signIn(email: "b@b.c", password: "secret")
+        await slow.value
+        expect(live.snapshot.name == "Second" && live.allTransactions.isEmpty, "A slow load never shows the last account to the next one")
+
+        fake.household = household0
+        await live.refresh()
+        let kept = live.allTransactions[1], doomed = live.allTransactions[0]
+        fake.failures["deleteSpend"] = BackendError.server(500)
+        live.deleteSpend(doomed)
+        live.openAddSpend(for: .partner)
+        live.draft.entry = "20"
+        live.commitSpend()
+        expect(live.spent(from: .partner) == 306, "Someone else's spend counts at once")
+        fake.household.ledgers = [LedgerSummary(ledger: .partner, spent: 306)]
+        await settle { live.addedTransactions.isEmpty && live.allTransactions.contains(doomed) }
+        expect(live.allTransactions.contains(doomed) && live.allTransactions.contains(kept), "A failed delete puts back only what the server still has")
+        expect(live.spent(from: .partner) == 306, "Someone else's spend is not counted again once the server has it")
+        expect(fake.calls.lastIndex(of: "deleteSpend")! < fake.calls.lastIndex(of: "addSpend")!, "Writes reach the server in the order they were made")
+        fake.failures = [:]
+
+        fake.calls = []
+        fake.failures["createGoal"] = URLError(.networkConnectionLost)
+        live.syncError = nil
+        live.saveGoal(GoalDraft(name: "Car", target: "100", monthly: "10"))
+        await settle { live.syncError != nil }
+        expect(!fake.calls.contains("deleteBill"), "A lost reply never deletes the pot of a goal that may exist")
+        fake.failures["createGoal"] = BackendError.server(400)
+        live.syncError = nil
+        live.saveGoal(GoalDraft(name: "Car", target: "100", monthly: "10"))
+        await settle { live.syncError != nil }
+        expect(fake.calls.contains("deleteBill"), "A refused goal takes its pot with it")
+        fake.failures = [:]
+        fake.calls = []
+        live.snapshot.goals = [Goal(id: "g", name: "Car", saved: 5, target: 100, monthly: 50, note: "")]
+        live.adjustGoal("g", by: Goal.step)
+        await settle { !fake.calls.isEmpty }
+        expect(fake.calls.first == "setGoalMonthly", "Nudging a goal never resends what's saved")
+
         let expired = AppState(backend: OfflineBackend(failure: .invalidCredentials), snapshot: MockData.snapshot)
         expired.isAuthenticated = true
         expired.openAddSpend()
@@ -333,6 +407,8 @@ struct ModelRegressionTests {
         expect(stale == "That code isn’t right or has expired. Ask for a new one.", "A rejected emailed code doesn't blame a password")
         let tooSoon = await AppState(backend: OfflineBackend(failure: .tooManyAttempts)).requestDeletionCode()
         expect(tooSoon == BackendError.tooManyAttempts.message, "Asking for a code again too soon says to wait")
+        let noEmail = await AppState(backend: OfflineBackend(failure: .server(503))).requestDeletionCode()
+        expect(noEmail?.contains("can’t send emails") == true, "A server with no email says so")
         let sent = await AppState().requestDeletionCode()
         expect(sent == nil, "A code that goes out reports no error")
         let local = AppState()
@@ -402,15 +478,18 @@ struct ModelRegressionTests {
         let sizeBody = try! JSONSerialization.jsonObject(with: bodies["PUT /v1/household/size"]!) as! [String: Any]
         expect(sizeBody["size"] as? Int == 3, "Household size travels as {size}")
         bodies = [:]
-        try! await http.createGoal(GoalDraft(name: "Car", target: "10", monthly: "1").goal(id: "g1")!)
-        try! await http.setEnvelopeBudget(ledger: .joint, name: "Home & repairs", budget: 120)
+        try! await http.createGoal(GoalDraft(name: "Car", target: "10", monthly: "1").goal()!)
+        try! await http.updateGoal(Goal(id: "g1", name: "Car", saved: 5, target: 10, monthly: 1, note: "", billId: "b1"))
+        try! await http.setGoalMonthly(id: "g1", monthly: 60)
+        try! await http.deleteGoal(id: "g1")
+        try! await http.deleteSpend(id: "t1")
         var b1 = billDraft("Rent", "900")
         b1.id = "b1"
         b1.dueDay = 28
         try! await http.saveBill(b1.bill()!)
-        expect(Set(bodies.keys) == ["POST /v1/goals", "PUT /v1/ledgers/joint/envelopes", "PUT /v1/bills/b1"], "Creates use the contract paths")
-        let envelopeBody = try! JSONSerialization.jsonObject(with: bodies["PUT /v1/ledgers/joint/envelopes"]!) as! [String: Any]
-        expect(envelopeBody["name"] as? String == "Home & repairs" && envelopeBody["budget"] as? Double == 120, "Envelope names travel in the body")
+        expect(Set(bodies.keys) == ["POST /v1/goals", "PUT /v1/goals/g1", "PUT /v1/goals/g1/monthly", "DELETE /v1/goals/g1", "DELETE /v1/transactions/t1", "PUT /v1/bills/b1"], "Writes use the contract paths")
+        let goalBody = try! JSONSerialization.jsonObject(with: bodies["PUT /v1/goals/g1"]!) as! [String: Any]
+        expect(goalBody["billId"] as? String == "b1" && goalBody["saved"] as? Double == 5, "A goal travels whole, with the pot that funds it")
         let billBody = try! JSONSerialization.jsonObject(with: bodies["PUT /v1/bills/b1"]!) as! [String: Any]
         expect(billBody["id"] as? String == "b1" && billBody["dueDay"] as? Int == 28 && billBody["paidFrom"] as? String == "joint"
                && billBody["kind"] as? String == "bill" && billBody["frequency"] as? String == "monthly", "Bills travel in the contract's shape")
@@ -519,31 +598,55 @@ struct ModelRegressionTests {
     }
 }
 
+@MainActor
+final class FakeServer {
+    var household = HouseholdSnapshot.empty
+    var failures: [String: any Error] = [:]
+    var calls: [String] = []
+    var isHeld = false
+
+    func reach(_ call: String) async throws {
+        calls.append(call)
+        let wasHeld = isHeld
+        while wasHeld && isHeld { try await Task.sleep(nanoseconds: 1_000_000) }
+        if let failure = failures[call] { throw failure }
+    }
+}
+
 struct OfflineBackend: StorBackend {
     var failure = BackendError.server(500)
-    func signIn(email: String, password: String) async throws -> AuthSession { throw failure }
+    var server: FakeServer?
+    private func reach(_ call: String = #function) async throws {
+        guard let server else { throw failure }
+        try await server.reach(String(call.prefix { $0 != "(" }))
+    }
+    func signIn(email: String, password: String) async throws -> AuthSession { try await reach(); return AuthSession(email: email, hasCompletedSetup: true, method: .password) }
     func signUp(email: String, password: String) async throws -> AuthSession { throw failure }
     func signIn(provider: SignInMethod, idToken: String) async throws -> AuthSession { throw failure }
     func lookUpEmail(_ email: String) async throws -> EmailAccount { throw failure }
-    func loadHousehold() async throws -> HouseholdSnapshot { throw failure }
-    func addSpend(_ spend: Transaction) async throws { throw failure }
-    func saveContributions(_ contributions: [Ledger: Double]) async throws { throw failure }
+    func loadHousehold() async throws -> HouseholdSnapshot {
+        let answer = await server?.household
+        try await reach()
+        return answer!
+    }
+    func addSpend(_ spend: Transaction) async throws { try await reach() }
+    func deleteSpend(id: String) async throws { try await reach() }
     func saveMembers(_ profiles: [MemberProfile]) async throws { throw failure }
     func createInvite() async throws -> Invite { throw failure }
     func joinHousehold(code: String) async throws -> AuthSession { throw failure }
-    func setGoalMonthly(id: String, monthly: Double) async throws { throw failure }
+    func updateGoal(_ goal: Goal) async throws { try await reach() }
+    func setGoalMonthly(id: String, monthly: Double) async throws { try await reach() }
+    func deleteGoal(id: String) async throws { try await reach() }
     func signOut() async throws { throw failure }
     func restoreSession() async throws -> AuthSession? { throw failure }
     func requestDeletionCode() async throws { throw failure }
     func deleteAccount(_ proof: DeletionProof) async throws { throw failure }
-    func createGoal(_ goal: Goal) async throws { throw failure }
-    func setEnvelopeBudget(ledger: Ledger, name: String, budget: Double) async throws { throw failure }
-    func saveBill(_ bill: Bill) async throws { throw failure }
-    func deleteBill(id: String) async throws { throw failure }
-    func loadPlan(month: String) async throws -> BudgetPlan { throw failure }
+    func createGoal(_ goal: Goal) async throws { try await reach() }
+    func saveBill(_ bill: Bill) async throws { try await reach() }
+    func deleteBill(id: String) async throws { try await reach() }
+    func loadPlan(month: String) async throws -> BudgetPlan { try await reach(); return MockData.plan }
     func setTransfer(month: String, key: String, done: Bool) async throws { throw failure }
     func saveBudget(_ settings: BudgetSettings) async throws { throw failure }
-    func setLinkedAccounts(_ ids: Set<String>) async throws { throw failure }
     func setTopUpDay(_ day: Int) async throws { throw failure }
     func setHouseholdSize(_ size: Int) async throws { throw BackendError.server(409) }
     func completeSetup() async throws { throw failure }

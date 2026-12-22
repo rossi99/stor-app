@@ -1,16 +1,14 @@
 import Foundation
 
-/// One of the two people in the household.
+/// Someone in the household, or an empty seat.
 struct HouseholdMember: Identifiable, Hashable, Codable, Sendable {
     let ledger: Ledger
     var name: String
     var initials: String
-    /// "Owner · sees joint + own".
+    /// "owner", "member", or empty for a seat nobody has claimed.
     let role: String
-    /// Monthly net pay, used to express the pot contribution as a percentage.
+    /// Monthly take-home pay, which the plan divides up.
     var netPay: Double
-    /// Standing order into the joint pot each month.
-    var contribution: Double
     /// False for a seat nobody has claimed with an invite yet.
     var hasAccount = false
 
@@ -32,12 +30,6 @@ struct HouseholdMember: Identifiable, Hashable, Codable, Sendable {
     }
 
     static func placeholder(_ ledger: Ledger) -> HouseholdMember {
-        HouseholdMember(ledger: ledger, name: "", initials: "", role: "", netPay: 0, contribution: 0)
-    }
-
-    /// Share of net pay going into the pot.
-    var contributionPercent: Int {
-        guard netPay > 0 else { return 0 }
-        return Int(((contribution / netPay) * 100).rounded())
+        HouseholdMember(ledger: ledger, name: "", initials: "", role: "", netPay: 0)
     }
 }

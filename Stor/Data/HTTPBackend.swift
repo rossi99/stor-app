@@ -18,12 +18,8 @@ actor HTTPBackend: StorBackend {
     private struct ProviderToken: Encodable { let provider: SignInMethod; let idToken: String }
     private struct EmailOnly: Encodable { let email: String }
     private struct EmailMethod: Decodable { let method: String }
-    private struct Contribution: Encodable { let ledger: Ledger; let amount: Double }
-    private struct Monthly: Encodable { let monthly: Double }
-    private struct AccountIDs: Encodable { let ids: [String] }
     private struct TopUpDay: Encodable { let day: Int }
     private struct HouseholdSize: Encodable { let size: Int }
-    private struct EnvelopeBudget: Encodable { let name: String; let budget: Double }
     private struct InviteCode: Encodable { let code: String }
     private struct TransferTick: Encodable { let month: String; let key: String; let done: Bool }
     private struct Empty: Encodable {}
@@ -80,9 +76,8 @@ actor HTTPBackend: StorBackend {
         _ = try await send("POST", "transactions", spend)
     }
 
-    func saveContributions(_ contributions: [Ledger: Double]) async throws {
-        let body = contributions.map { Contribution(ledger: $0.key, amount: $0.value) }
-        _ = try await send("PUT", "household/contributions", body)
+    func deleteSpend(id: String) async throws {
+        _ = try await send("DELETE", "transactions/\(Self.pathSegment(id))", Empty?.none)
     }
 
     func saveMembers(_ profiles: [MemberProfile]) async throws {
@@ -106,17 +101,20 @@ actor HTTPBackend: StorBackend {
         }
     }
 
-    func setGoalMonthly(id: String, monthly: Double) async throws {
-        let goal = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(["/"])) ?? id
-        _ = try await send("PUT", "goals/\(goal)/monthly", Monthly(monthly: monthly))
-    }
-
     func createGoal(_ goal: Goal) async throws {
         _ = try await send("POST", "goals", goal)
     }
 
-    func setEnvelopeBudget(ledger: Ledger, name: String, budget: Double) async throws {
-        _ = try await send("PUT", "ledgers/\(ledger.rawValue)/envelopes", EnvelopeBudget(name: name, budget: budget))
+    func updateGoal(_ goal: Goal) async throws {
+        _ = try await send("PUT", "goals/\(Self.pathSegment(goal.id))", goal)
+    }
+
+    func setGoalMonthly(id: String, monthly: Double) async throws {
+        _ = try await send("PUT", "goals/\(Self.pathSegment(id))/monthly", ["monthly": monthly])
+    }
+
+    func deleteGoal(id: String) async throws {
+        _ = try await send("DELETE", "goals/\(Self.pathSegment(id))", Empty?.none)
     }
 
     func saveBill(_ bill: Bill) async throws {
@@ -142,10 +140,6 @@ actor HTTPBackend: StorBackend {
 
     private static func pathSegment(_ id: String) -> String {
         id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(["/"])) ?? id
-    }
-
-    func setLinkedAccounts(_ ids: Set<String>) async throws {
-        _ = try await send("PUT", "household/linked-accounts", AccountIDs(ids: ids.sorted()))
     }
 
     func setTopUpDay(_ day: Int) async throws {

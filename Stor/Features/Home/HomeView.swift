@@ -1,35 +1,42 @@
 import SwiftUI
 
+/// What needs doing, what's left to spend, and one thing worth knowing.
 struct HomeView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.money) private var money
+    @State private var newPot: BillDraft?
 
     var body: some View {
         @Bindable var state = appState
 
         VStack(spacing: 0) {
             header
-            HStack {
-                Text("Your spending today").storText(14).foregroundStyle(Color.storSecondaryLabel)
-                Spacer()
-                AddSpendButton()
-            }
-            .screenInset()
-            .padding(.bottom, Spacing.sm)
-            ledgerToggle
 
             ScrollView {
                 VStack(spacing: Spacing.md) {
-                    HeroCard(
-                        model: appState.safeToSpend,
-                        accent: appState.ledger.accent,
-                        daysLeft: appState.month.daysLeft,
-                        onSetUp: appState.ledger == .joint ? { appState.homePath.append(.household) } : nil
-                    )
+                    if !appState.hasPlan { GetStartedCard() }
+                    if appState.hasPlan, let next = appState.nextTransfer { PaydayCard(next: next) }
 
-                    EnvelopeSummaryCard()
-                    PlanPreviewCard()
-                    BillsPreviewCard()
+                    SegmentedPill(options: appState.ledgers, selection: $state.ledger,
+                                  label: { appState.name(for: $0) }, dot: { $0.accent })
+
+                    HeroCard(model: appState.safeToSpend, accent: appState.ledger.accent, daysLeft: appState.month.daysLeft,
+                             setUpTitle: appState.ledger == .joint ? "Add a spending pot" : nil) {
+                        newPot = BillDraft(starter: "", group: "", kind: .pot)
+                    }
+
+                    if appState.ledger == .joint && !appState.pots.isEmpty {
+                        PotsCard(actionTitle: "Spending") { appState.selectedTab = .spending }
+                    }
+                    if let lesson = appState.featuredLesson {
+                        Button { appState.openLesson(lesson.topic) } label: {
+                            TakeawayCard(label: "Worth knowing", title: lesson.title,
+                                         text: "\(lesson.figure) \(lesson.figureNote). \(lesson.text)")
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Opens this in Learn")
+                    }
+                    if !appState.plan.bills.isEmpty { BillsPreviewCard() }
                     LatestCard()
                     statTiles
                 }
@@ -38,17 +45,34 @@ struct HomeView: View {
                 .padding(.bottom, Spacing.xl)
             }
             .scrollIndicators(.hidden)
+            .refreshable { await appState.refresh() }
         }
         .background(Color.storBackground)
+        .sheet(item: $newPot) { NewBillSheet(draft: $0) }
     }
 
     private var header: some View {
-        HStack(alignment: .center) {
+        HStack(spacing: Spacing.sm) {
+            NavigationLink(value: Route.household) {
+                Group {
+                    if appState.members.allSatisfy(\.initials.isEmpty) {
+                        Image(systemName: "person.2").font(.system(size: 14, weight: .medium))
+                    } else {
+                        Text(appState.members.map { String($0.initials.prefix(1)) }.joined())
+                            .storMono(12, weight: .semibold)
+                    }
+                }
+                .foregroundStyle(Color.storAccent)
+                .frame(width: 44, height: 44)
+                .background(Color.storAccentSoft, in: .circle)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Household settings")
+
             VStack(alignment: .leading, spacing: 1) {
-                MonoLabel(appState.month.todayLabel, size: 10.5, tracking: 0.14)
+                MonoLabel(appState.month.todayLabel)
                 Text(appState.snapshot.name.isEmpty ? "Your household" : appState.snapshot.name)
-                    .storDisplay(27)
-                    .tracking(-0.27)
+                    .storDisplay(20)
                     .foregroundStyle(Color.storInk)
                     .minimumScaleFactor(0.7)
                     .lineLimit(1)
@@ -56,63 +80,20 @@ struct HomeView: View {
 
             Spacer(minLength: Spacing.sm)
 
-            HStack(spacing: Spacing.sm) {
+            if !appState.snapshot.alerts.isEmpty {
                 NavigationLink(value: Route.alerts) {
-                    Image(systemName: "bell")
-                        .font(.system(size: 15, weight: .regular))
+                    Image(systemName: "bell.badge")
+                        .font(.system(size: 16))
                         .foregroundStyle(Color.storInk)
                         .frame(width: 44, height: 44)
-                        .background(Color.storSurface)
-                        .clipShape(.circle)
-                        .overlay {
-                            Circle().strokeBorder(Color.storBorder, lineWidth: Stroke.hairline)
-                        }
-                        .overlay(alignment: .topTrailing) {
-                            if !appState.snapshot.alerts.isEmpty {
-                                Circle()
-                                    .fill(Color.storNegative)
-                                    .frame(width: 7, height: 7)
-                                    .overlay { Circle().strokeBorder(Color.storSurface, lineWidth: 1.5) }
-                                    .offset(x: -6, y: 6)
-                            }
-                        }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Alerts")
-
-                NavigationLink(value: Route.household) {
-                    Group {
-                        if appState.members.allSatisfy(\.initials.isEmpty) {
-                            Image(systemName: "person.2").font(.system(size: 13, weight: .medium))
-                        } else {
-                            Text(appState.members.map(\.initials).map { String($0.prefix(1)) }.joined())
-                                .storMono(11.5, weight: .semibold)
-                        }
-                    }
-                        .foregroundStyle(Color.storBackground)
-                        .frame(width: 44, height: 44)
-                        .background(Color.storAccent)
-                        .clipShape(.circle)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Household settings")
             }
+            AddSpendButton()
         }
         .screenInset()
-        .padding(.top, Spacing.md)
-        .padding(.bottom, Spacing.sm + 2)
-    }
-
-    private var ledgerToggle: some View {
-        @Bindable var state = appState
-
-        return SegmentedPill(
-            options: appState.ledgers,
-            selection: $state.ledger,
-            label: { appState.name(for: $0) },
-            dot: { $0.accent }
-        )
-        .screenInset()
+        .padding(.top, Spacing.sm)
         .padding(.bottom, Spacing.md)
     }
 
@@ -124,30 +105,22 @@ struct HomeView: View {
     }
 
     @ViewBuilder private var summaryTiles: some View {
-        Group {
-            if let recap = appState.snapshot.recaps.last {
-                StatTile(
-                    label: "\(recap.month) recap",
-                    value: money.signed(recap.total - recap.budget),
-                    footnote: "vs budget"
-                ) {
-                    appState.selectedRecapID = recap.id
-                    appState.selectedTab = .wealth
-                    appState.wealthPath = [.recap]
-                }
+        if let recap = appState.snapshot.recaps.last {
+            StatTile(label: "\(recap.month) recap", value: money.signed(recap.total - recap.budget), footnote: "vs budget") {
+                appState.selectedRecapID = recap.id
+                appState.homePath = [.recap]
             }
-
-            if let netWorth = appState.snapshot.netWorth {
-                StatTile(
-                    label: "Net worth",
-                    value: money.thousands(netWorth.current),
-                    footnote: "\(money.signed(netWorth.monthlyChange)) this month",
-                    footnoteColor: netWorth.monthlyChange < 0 ? .storNegative : .storPositive
-                ) {
-                    appState.wealthPath = []
-                    appState.selectedTab = .wealth
-                }
+        }
+        if let netWorth = appState.snapshot.netWorth {
+            StatTile(label: "Net worth", value: money.thousands(netWorth.current),
+                     footnote: "\(money.signed(netWorth.monthlyChange)) this month",
+                     footnoteColor: netWorth.monthlyChange < 0 ? .storNegative : .storPositive) {
+                appState.homePath = [.wealth]
             }
         }
     }
 }
+
+#if DEBUG
+#Preview { NavigationStack { HomeView() }.environment(AppState.preview) }
+#endif

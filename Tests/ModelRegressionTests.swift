@@ -111,7 +111,12 @@ struct ModelRegressionTests {
         state.ledger = .joint
         expect(state.filteredTransactions.isEmpty, "Sam starts with an empty ledger")
         state.openAddSpend(for: state.feedFilter)
+        expect(state.draft.ledger == .you && state.spendableLedgers == [.you, .joint], "Someone with an account records their own spending")
+        let everyone = state.members
+        state.members = everyone.map { var member = $0; member.hasAccount = member.ledger == .you; return member }
+        state.openAddSpend(for: state.feedFilter)
         expect(state.draft.ledger == .partner, "Expense entry follows the active ledger filter")
+        state.members = everyone
         expect(!state.draft.hasContent, "A fresh draft can be dismissed freely")
         state.draft.entry = "0."
         expect(state.draft.hasContent, "Incomplete amount input must be protected from dismissal")
@@ -417,6 +422,7 @@ struct ModelRegressionTests {
         expect(live.snapshot.name == "Second" && live.allTransactions.isEmpty, "A slow load never shows the last account to the next one")
 
         fake.household = household0
+        fake.household.members = household0.members.map { var member = $0; member.hasAccount = member.ledger == .you; return member }
         await live.refresh()
         let kept = live.allTransactions[1], doomed = live.allTransactions[0]
         fake.failures["deleteSpend"] = BackendError.server(500)

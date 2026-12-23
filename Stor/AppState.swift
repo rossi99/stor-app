@@ -211,6 +211,11 @@ final class AppState {
         [.you, .joint] + members.map(\.ledger).filter { $0 != .you }
     }
 
+    /// Where a spend can be paid from. Someone with their own account records theirs themselves, as only they can see it.
+    var spendableLedgers: [Ledger] {
+        ledgers.filter { $0 == .you || $0 == .joint || !member($0).hasAccount }
+    }
+
     /// People in the household, 1 to 4. The server refuses to remove anyone with spending recorded.
     var householdSize: Int {
         get { members.count }
@@ -656,7 +661,8 @@ final class AppState {
 
     func openAddSpend(for source: Ledger? = nil) {
         draft = SpendDraft()
-        draft.ledger = source ?? ledger
+        let source = source ?? ledger
+        draft.ledger = spendableLedgers.contains(source) ? source : .you
         draft.splitsWithPartner = members.count == 2
         draft.category = categories(for: draft.ledger)[0]
         isAddingSpend = true

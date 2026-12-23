@@ -7,12 +7,21 @@ actor HTTPBackend: StorBackend {
     private let tokens: any TokenStore
     private var token: String?
 
-    init(baseURL: URL, session: URLSession = .shared, tokens: any TokenStore = KeychainTokenStore()) {
+    init(baseURL: URL, session: URLSession = HTTPBackend.uncached, tokens: any TokenStore = KeychainTokenStore()) {
         self.baseURL = baseURL
         self.session = session
         self.tokens = tokens
         token = tokens.load()
     }
+
+    /// The shared session writes replies to a cache file on disk, which would leave the household's money there after signing out.
+    static let uncached: URLSession = {
+        // Clears what earlier versions left behind.
+        URLCache.shared.removeAllCachedResponses()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        return URLSession(configuration: configuration)
+    }()
 
     private struct Credentials: Encodable { let email, password: String }
     private struct CodedCredentials: Encodable { let email, code, password: String }

@@ -99,7 +99,8 @@ struct AuthView: View {
 
     private var choose: some View {
         VStack(spacing: Spacing.md) {
-            providers([.apple, .google])
+            // shortcut: no Apple button, as the server rejects Apple until APPLE_BUNDLE_ID is set. Add .apple back then.
+            providers([.google])
             PrimaryButton(title: "Continue with email") { go(.email) }
             HStack(spacing: Spacing.lg) {
                 Button("Privacy Policy") { legal = .privacy }

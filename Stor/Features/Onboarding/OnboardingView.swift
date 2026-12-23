@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Three steps to a first plan: who's in the household, what goes out, and what that leaves.
+/// A welcome, then three steps to a first plan: who's in the household, what goes out, and what that leaves.
 struct OnboardingView: View {
     @Environment(AppState.self) private var appState
     @State private var people: [MemberDraft] = []
@@ -15,8 +15,9 @@ struct OnboardingView: View {
                 ScrollView {
                     Group {
                         switch appState.onboardingStep {
-                        case 0:  HouseholdStep(people: $people)
-                        case 1:  StarterBills(drafts: $bills)
+                        case 0:  WelcomeStep()
+                        case 1:  HouseholdStep(people: $people)
+                        case 2:  StarterBills(drafts: $bills)
                         default: FirstPlanStep()
                         }
                     }
@@ -54,58 +55,134 @@ struct OnboardingView: View {
     }
 
     private var stepIndicator: some View {
-        HStack(spacing: Spacing.xs) {
-            ForEach(0..<3, id: \.self) { index in
-                Capsule()
-                    .fill(index <= appState.onboardingStep ? Color.storAccent : Color.storTrack)
-                    .frame(height: 3)
+        HStack(spacing: Spacing.md) {
+            HStack(spacing: Spacing.xs) {
+                ForEach(0..<AppState.onboardingSteps, id: \.self) { index in
+                    Capsule()
+                        .fill(index <= appState.onboardingStep ? Color.storAccent : Color.storTrack)
+                        .frame(height: 3)
+                }
+            }
+            .accessibilityElement()
+            .accessibilityLabel("Step \(appState.onboardingStep + 1) of \(AppState.onboardingSteps)")
+            if !isLastStep {
+                Button("Skip") {
+                    // Whatever is already filled in is kept.
+                    if canContinue { _ = saveStep() }
+                    appState.finishSetup()
+                }
+                .storText(15, weight: .medium)
+                .foregroundStyle(Color.storSecondaryLabel)
+                .frame(minWidth: 44, minHeight: 44)
+                .buttonStyle(.plain)
+                .accessibilityHint("Goes to the app. You can set everything up there later.")
             }
         }
-        .accessibilityElement()
-        .accessibilityLabel("Step \(appState.onboardingStep + 1) of 3")
+        .frame(minHeight: 44)
     }
+
+    private var isLastStep: Bool { appState.onboardingStep == AppState.onboardingSteps - 1 }
 
     private var canContinue: Bool {
         switch appState.onboardingStep {
-        case 0: people.allSatisfy(\.isValid)
-        case 1: bills.allSatisfy { $0.amount.isEmpty || $0.bill() != nil }
+        case 1: people.allSatisfy(\.isValid)
+        case 2: bills.allSatisfy { $0.amount.isEmpty || $0.bill() != nil }
         default: true
         }
     }
 
     private var footer: some View {
         HStack(spacing: Spacing.md) {
-            Button(appState.onboardingStep > 0 ? "Back" : "Skip") { appState.retreatOnboarding() }
-                .storText(16, weight: .medium)
-                .foregroundStyle(Color.storSecondaryLabel)
-                .frame(minWidth: 56, minHeight: 44)
-                .buttonStyle(.plain)
-
-            PrimaryButton(title: appState.onboardingStep < 2 ? "Continue" : "Open Stór", isEnabled: canContinue) {
-                if appState.onboardingStep == 0 && people != MemberDraft.drafts(for: appState.members)
-                    && !appState.saveMembers(people) { return }
-                if appState.onboardingStep == 1 {
-                    for draft in bills where draft.amount.isEmpty {
-                        if let cleared = appState.plan.bills.first(where: { $0.id == draft.id }) { appState.deleteBill(cleared) }
-                    }
-                    // Only what changed, so going back and forth doesn't resend every bill.
-                    let changed = bills.filter { draft in
-                        !draft.amount.isEmpty && draft.bill()?.amount != appState.plan.bills.first { $0.id == draft.id }?.amount
-                    }
-                    if !changed.isEmpty && !appState.saveBills(changed) { return }
-                }
-                appState.advanceOnboarding()
+            if appState.onboardingStep > 0 {
+                Button("Back") { appState.retreatOnboarding() }
+                    .storText(16, weight: .medium)
+                    .foregroundStyle(Color.storSecondaryLabel)
+                    .frame(minWidth: 56, minHeight: 44)
+                    .buttonStyle(.plain)
             }
+            PrimaryButton(title: appState.onboardingStep == 0 ? "Get started" : isLastStep ? "Open Stór" : "Continue",
+                          isEnabled: canContinue) {
+                if saveStep() { appState.advanceOnboarding() }
+            }
+            .accessibilityIdentifier("onboarding.continue")
+        }
+    }
+
+    /// Sends what this step holds to the account, so closing the app never loses a finished step.
+    private func saveStep() -> Bool {
+        switch appState.onboardingStep {
+        case 1:
+            return people == MemberDraft.drafts(for: appState.members) || appState.saveMembers(people)
+        case 2:
+            for draft in bills where draft.amount.isEmpty {
+                if let cleared = appState.plan.bills.first(where: { $0.id == draft.id }) { appState.deleteBill(cleared) }
+            }
+            // Only what changed, so going back and forth doesn't resend every bill.
+            let changed = bills.filter { draft in
+                !draft.amount.isEmpty && draft.bill()?.amount != appState.plan.bills.first { $0.id == draft.id }?.amount
+            }
+            return changed.isEmpty || appState.saveBills(changed)
+        default:
+            return true
         }
     }
 }
 
 // MARK: - Steps
 
+private struct WelcomeStep: View {
+    @Environment(AppState.self) private var appState
+    @State private var showsJoin = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.xl) {
+            StepHeading(title: "Welcome to Stór",
+                        text: "One plan for your household’s money, worked out from your pay and your bills.")
+            VStack(alignment: .leading, spacing: Spacing.lg) {
+                point("calendar", "Know what to move on payday", "Stór lists each transfer, so every bill is covered before you spend.")
+                point("sterlingsign.circle", "See what’s safe to spend", "What’s left after bills, savings and spending pots.")
+                point("book", "Learn from your own figures", "Short lessons that use your household’s numbers.")
+                point("lock", "You’re in control", "Stór never connects to your bank or moves money. It only knows what you type in.")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(Spacing.lg)
+            .storCard()
+            Button("Have an invite code? Join a household") { showsJoin = true }
+                .storText(15, weight: .semibold)
+                .foregroundStyle(Color.storAccent)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("onboarding.join")
+            HStack(spacing: Spacing.xs) {
+                Text("Signed in as \(appState.userEmail).").foregroundStyle(Color.storSecondaryLabel)
+                Button("Sign out") { appState.signOut() }
+                    .foregroundStyle(Color.storAccent)
+                    .frame(minHeight: 44)
+            }
+            .storText(14)
+        }
+        .sheet(isPresented: $showsJoin) { JoinHouseholdSheet() }
+    }
+
+    private func point(_ symbol: String, _ title: String, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: Spacing.md) {
+            Image(systemName: symbol)
+                .font(.title3)
+                .foregroundStyle(Color.storAccent)
+                .frame(width: 28)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).storText(16, weight: .semibold).foregroundStyle(Color.storInk)
+                Text(text).storText(15).foregroundStyle(Color.storBodyInk)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
 private struct HouseholdStep: View {
     @Environment(AppState.self) private var appState
     @Binding var people: [MemberDraft]
-    @State private var showsJoin = false
 
     var body: some View {
         @Bindable var state = appState
@@ -135,13 +212,19 @@ private struct HouseholdStep: View {
                 .padding(Spacing.lg)
                 .storCard()
             }
-            Button("Have an invite code? Join a household") { showsJoin = true }
-                .storText(15, weight: .semibold)
-                .foregroundStyle(Color.storAccent)
-                .frame(minHeight: 44)
-                .accessibilityIdentifier("onboarding.join")
+            HStack {
+                Text("Payday").storText(16).foregroundStyle(Color.storInk).accessibilityHidden(true)
+                Spacer()
+                Picker("Payday", selection: $state.topUpDay) {
+                    ForEach(1...28, id: \.self) { day in Text("Day \(day)").tag(day) }
+                }
+                .labelsHidden()
+                .accessibilityIdentifier("onboarding.payday")
+            }
+            .padding(.horizontal, Spacing.lg)
+            .frame(minHeight: 56)
+            .storCard()
         }
-        .sheet(isPresented: $showsJoin) { JoinHouseholdSheet() }
     }
 }
 
@@ -213,6 +296,7 @@ private struct StarterBills: View {
 private struct FirstPlanStep: View {
     @Environment(AppState.self) private var appState
     @Environment(\.money) private var money
+    @State private var showsInvite = false
 
     var body: some View {
         let plan = appState.plan
@@ -237,7 +321,15 @@ private struct FirstPlanStep: View {
                 Text("On payday, Stór lists each transfer to make and you tick it off. Nothing is moved for you.")
                     .onboardingBody()
             }
+            if appState.canInvite {
+                Button("Invite someone to your household") { showsInvite = true }
+                    .storText(15, weight: .semibold)
+                    .foregroundStyle(Color.storAccent)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("onboarding.invite")
+            }
         }
+        .sheet(isPresented: $showsInvite) { InviteSheet() }
         .animation(.easeInOut(duration: 0.3), value: plan.cashEach)
     }
 }

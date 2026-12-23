@@ -19,6 +19,16 @@ struct StorApp: App {
                     ProgressView()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(Color.storBackground)
+                } else if appState.restoreFailed {
+                    ContentUnavailableView {
+                        Label("Couldn’t reach Stór", systemImage: "wifi.exclamationmark")
+                    } description: {
+                        Text("You’re still signed in. Check your connection and try again.")
+                    } actions: {
+                        Button("Try again") { Task { await appState.restoreSession() } }
+                        Button("Sign out") { appState.signOut() }
+                    }
+                    .background(Color.storBackground)
                 } else if !appState.isAuthenticated {
                     AuthView()
                 } else if appState.loadState == .loading {
@@ -54,7 +64,7 @@ struct StorApp: App {
             .animation(.easeInOut(duration: 0.3), value: appState.hasCompletedSetup)
             .animation(.easeInOut(duration: 0.3), value: appState.isAuthenticated)
             // The sign-in screen is dark green at the top, so its status bar needs light content.
-            .preferredColorScheme(appState.isRestoring || appState.isAuthenticated ? .light : .dark)
+            .preferredColorScheme(appState.isRestoring || appState.restoreFailed || appState.isAuthenticated ? .light : .dark)
         }
     }
 }

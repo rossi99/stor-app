@@ -165,6 +165,8 @@ final class AppState {
     var isAuthenticating = false
     /// Checking a stored session at launch, before showing the sign-in gate.
     var isRestoring = false
+    /// The stored session couldn't be checked, so it may still be good.
+    var restoreFailed = false
     var authError: String?
     var userEmail = ""
     var signInMethod: SignInMethod = .password
@@ -262,8 +264,8 @@ final class AppState {
         do {
             let session = try await backend.joinHousehold(code: code)
             hasCompletedSetup = session.hasCompletedSetup
-            onboardingStep = 0
             await loadHousehold()
+            resumeOnboarding()
             return nil
         } catch {
             return (error as? BackendError)?.message ?? "Couldn’t reach Stór. Check your connection and try again."
@@ -701,8 +703,37 @@ final class AppState {
         await authenticate { try await $0.signIn(email: email, password: password) }
     }
 
-    func signUp(email: String, password: String) async {
-        await authenticate { try await $0.signUp(email: email, password: password) }
+    func signUp(email: String, code: String, password: String) async {
+        await authenticate(rejected: Self.codeRejected) { try await $0.signUp(email: email, code: code, password: password) }
+    }
+
+    /// Sets a new password with the emailed code and signs in; every other device is signed out.
+    func resetPassword(email: String, code: String, password: String) async {
+        await authenticate(rejected: Self.codeRejected) { try await $0.resetPassword(email: email, code: code, password: password) }
+    }
+
+    private static let codeRejected = "That code isn’t right or has expired. Check it, or send a new one."
+
+    /// Emails the code a new account or a password reset needs. False, with `authError` set, when it couldn't.
+    /// Asking again too soon is true with a message, because the last code still works.
+    func requestCode(for email: String, isNew: Bool) async -> Bool {
+        guard !isAuthenticating else { return false }
+        isAuthenticating = true
+        authError = nil
+        defer { isAuthenticating = false }
+        do {
+            if isNew { try await backend.requestSignUpCode(email: email) } else { try await backend.requestPasswordReset(email: email) }
+            return true
+        } catch BackendError.tooManyAttempts {
+            authError = "A code was sent recently. Check your inbox and junk folder, or try again later."
+            return true
+        } catch BackendError.server(503) {
+            authError = isNew ? "We can’t send emails at the moment. Continue with Google instead, or try again later."
+                : "We can’t send emails at the moment, so your password can’t be reset yet. Try again later."
+        } catch {
+            authError = (error as? BackendError)?.message ?? "Couldn’t reach Stór. Check your connection and try again."
+        }
+        return false
     }
 
     /// Creates the account and its household on first use, like sign-up.
@@ -725,7 +756,7 @@ final class AppState {
         }
     }
 
-    private func authenticate(_ call: (any StorBackend) async throws -> AuthSession) async {
+    private func authenticate(rejected: String? = nil, _ call: (any StorBackend) async throws -> AuthSession) async {
         guard !isAuthenticating else { return }
         isAuthenticating = true
         authError = nil
@@ -733,17 +764,21 @@ final class AppState {
         do {
             await begin(try await call(backend))
         } catch {
-            authError = (error as? BackendError)?.message
+            authError = error as? BackendError == .invalidCredentials ? rejected ?? BackendError.invalidCredentials.message : (error as? BackendError)?.message
                 ?? "Couldn’t reach Stór. Check your connection and try again."
         }
     }
 
-    /// Picks up a session saved on an earlier launch. Any failure leaves the sign-in gate showing.
+    /// Picks up a session saved on an earlier launch. Only a session the server refuses leads back to the
+    /// sign-in gate; being offline doesn't mean being signed out.
     func restoreSession() async {
         isRestoring = true
+        restoreFailed = false
         defer { isRestoring = false }
-        if let session = try? await backend.restoreSession() {
-            await begin(session)
+        do {
+            if let session = try await backend.restoreSession() { await begin(session) }
+        } catch {
+            restoreFailed = error as? BackendError != .invalidCredentials
         }
     }
 
@@ -780,6 +815,7 @@ final class AppState {
         loadState = .loading
         isAuthenticated = true
         await loadHousehold()
+        resumeOnboarding()
     }
 
     /// Clears everything the account loaded; the server revoke is best-effort.
@@ -792,6 +828,7 @@ final class AppState {
         needsRefresh = false
         needsPlan = false
         loadState = .loaded
+        restoreFailed = false
         isAuthenticated = false
         userEmail = ""
         signInMethod = .password
@@ -813,8 +850,18 @@ final class AppState {
 
     // MARK: - Setup flow
 
+    /// Welcome, household, bills and first plan.
+    static let onboardingSteps = 4
+
+    /// Setup that was interrupted carries on after the last step that was saved.
+    private func resumeOnboarding() {
+        let hasBills = !plan.bills.isEmpty
+        let knowsYou = you.netPay > 0 || !you.name.isEmpty
+        onboardingStep = knowsYou ? (hasBills ? 3 : 2) : (hasBills ? 1 : 0)
+    }
+
     func advanceOnboarding() {
-        if onboardingStep < 2 {
+        if onboardingStep < Self.onboardingSteps - 1 {
             onboardingStep += 1
         } else {
             finishSetup()
@@ -822,14 +869,10 @@ final class AppState {
     }
 
     func retreatOnboarding() {
-        if onboardingStep > 0 {
-            onboardingStep -= 1
-        } else {
-            finishSetup()
-        }
+        if onboardingStep > 0 { onboardingStep -= 1 }
     }
 
-    private func finishSetup() {
+    func finishSetup() {
         hasCompletedSetup = true
         // Not rolled back: being returned to setup mid-session would be worse than replaying it next sign-in.
         sync(failure: "Your setup couldn’t be saved, so you may see it again next time.", undo: {}) {

@@ -15,6 +15,7 @@ actor HTTPBackend: StorBackend {
     }
 
     private struct Credentials: Encodable { let email, password: String }
+    private struct CodedCredentials: Encodable { let email, code, password: String }
     private struct ProviderToken: Encodable { let provider: SignInMethod; let idToken: String }
     private struct EmailOnly: Encodable { let email: String }
     private struct EmailMethod: Decodable { let method: String }
@@ -28,8 +29,23 @@ actor HTTPBackend: StorBackend {
         try await authenticate("auth/sign-in", Credentials(email: email, password: password))
     }
 
-    func signUp(email: String, password: String) async throws -> AuthSession {
-        try await authenticate("auth/sign-up", Credentials(email: email, password: password))
+    /// Emails an eight-digit code to an address that has no account yet.
+    func requestSignUpCode(email: String) async throws {
+        _ = try await send("POST", "auth/sign-up/code", EmailOnly(email: email))
+    }
+
+    func signUp(email: String, code: String, password: String) async throws -> AuthSession {
+        try await authenticate("auth/sign-up", CodedCredentials(email: email, code: code, password: password))
+    }
+
+    /// Emails an eight-digit code to a password account.
+    func requestPasswordReset(email: String) async throws {
+        _ = try await send("POST", "auth/password/code", EmailOnly(email: email))
+    }
+
+    /// Ends the account's other sessions and starts one here.
+    func resetPassword(email: String, code: String, password: String) async throws -> AuthSession {
+        try await authenticate("auth/password", CodedCredentials(email: email, code: code, password: password))
     }
 
     func signIn(provider: SignInMethod, idToken: String) async throws -> AuthSession {

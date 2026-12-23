@@ -5,11 +5,12 @@ import SwiftUI
 struct AuthView: View {
     @Environment(AppState.self) private var appState
 
-    private enum Step: Equatable { case choose, email, password(isNew: Bool), provider(SignInMethod) }
+    private enum Step: Equatable { case choose, email, password, code(isNew: Bool), provider(SignInMethod) }
 
     @State private var step = Step.choose
     @State private var email = ""
     @State private var password = ""
+    @State private var code = ""
     @State private var legal: Legal?
 
     private enum Legal: String, Identifiable { case privacy, terms; var id: String { rawValue } }
@@ -21,38 +22,34 @@ struct AuthView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(spacing: Spacing.sm) {
-                // Lit from below by the backdrop: cream fading to a faint warm tint, with a soft halo rather than a grey shadow.
-                Text("stór")
-                    .font(.system(size: 64, weight: .semibold, design: .serif))
-                    .tracking(-0.5)
-                    .foregroundStyle(LinearGradient(colors: [onGlow, Color(red: 0.96, green: 0.91, blue: 0.80)],
-                                                    startPoint: .top, endPoint: .bottom))
-                    .shadow(color: Color(red: 0.96, green: 0.78, blue: 0.45).opacity(0.18), radius: 20)
-                    .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
-                    .accessibilityAddTraits(.isHeader)
-                Text("Money, together.")
-                    .font(.system(size: 19, weight: .regular, design: .serif).italic())
-                    .foregroundStyle(onGlow.opacity(0.78))
-            }
-            .padding(.top, 56)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            VStack(spacing: Spacing.lg) {
-                switch step {
-                case .choose: choose
-                case .email: emailStep
-                case .password(let isNew): passwordStep(isNew: isNew)
-                case .provider(let method): providerStep(method)
+            if case .code(let isNew) = step {
+                // Two fields and a keyboard leave no room for the wordmark, and small phones need to scroll.
+                ScrollView {
+                    VStack(spacing: Spacing.lg) {
+                        codeStep(isNew: isNew)
+                        errorText
+                    }
                 }
-                if let error = appState.authError {
-                    Text(error)
-                        .storText(14)
-                        .foregroundStyle(Color.storNegative)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                .defaultScrollAnchor(.bottom)
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollIndicators(.hidden)
+                .scrollDismissesKeyboard(.interactively)
+                // Keeps scrolled text clear of the Back button.
+                .padding(.top, 56)
+            } else {
+                wordmark
+                VStack(spacing: Spacing.lg) {
+                    switch step {
+                    case .choose: choose
+                    case .email: emailStep
+                    case .password: passwordStep
+                    case .provider(let method): providerStep(method)
+                    case .code: EmptyView()
+                    }
+                    errorText
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         }
         .padding(.horizontal, Spacing.xxl)
         .padding(.bottom, Spacing.lg)
@@ -64,6 +61,39 @@ struct AuthView: View {
             case .privacy: PrivacyView().preferredColorScheme(.light)
             case .terms: TermsView().preferredColorScheme(.light)
             }
+        }
+    }
+
+    private var wordmark: some View {
+        VStack(spacing: Spacing.sm) {
+            // Lit from below by the backdrop: cream fading to a faint warm tint, with a soft halo rather than a grey shadow.
+            Text("stór")
+                .font(.system(size: 64, weight: .semibold, design: .serif))
+                .tracking(-0.5)
+                .foregroundStyle(LinearGradient(colors: [onGlow, Color(red: 0.96, green: 0.91, blue: 0.80)],
+                                                startPoint: .top, endPoint: .bottom))
+                .shadow(color: Color(red: 0.96, green: 0.78, blue: 0.45).opacity(0.18), radius: 20)
+                .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
+                .accessibilityAddTraits(.isHeader)
+            Text("Money, together.")
+                .font(.system(size: 19, weight: .regular, design: .serif).italic())
+                .foregroundStyle(onGlow.opacity(0.78))
+        }
+        .padding(.top, 56)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder private var errorText: some View {
+        if let error = appState.authError {
+            Text(error)
+                .storText(14)
+                .foregroundStyle(Color.storNegative)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // The backdrop behind this ranges from green to cream, so red needs its own ground.
+                .background(Color.storSurface, in: .rect(cornerRadius: Radius.md, style: .continuous))
         }
     }
 
@@ -94,27 +124,65 @@ struct AuthView: View {
         }
     }
 
-    private func passwordStep(isNew: Bool) -> some View {
+    private var passwordStep: some View {
         VStack(spacing: Spacing.lg) {
-            Text(trimmedEmail)
-                .storText(15)
-                .foregroundStyle(onGlow)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            AuthField(label: isNew ? "New password, 8 characters or more" : "Password", labelColor: onGlow.opacity(0.75), text: $password, isSecure: true,
-                      content: isNew ? .newPassword : .password)
-            let ready = (isNew ? password.count >= 8 : !password.isEmpty) && !appState.isAuthenticating
-            PrimaryButton(title: appState.isAuthenticating ? "One moment…" : isNew ? "Create account" : "Sign in") {
+            HStack {
+                Text(trimmedEmail).storText(15).foregroundStyle(onGlow)
+                Spacer()
+                glowButton("Forgot password?") { await sendCode(isNew: false) }
+                    .accessibilityIdentifier("auth.forgot")
+            }
+            AuthField(label: "Password", labelColor: onGlow.opacity(0.75), text: $password, isSecure: true, content: .password)
+            let ready = !password.isEmpty && !appState.isAuthenticating
+            PrimaryButton(title: appState.isAuthenticating ? "One moment…" : "Sign in") {
+                Task { await appState.signIn(email: trimmedEmail, password: password) }
+            }
+            .disabled(!ready)
+            .opacity(ready ? 1 : 0.5)
+        }
+    }
+
+    /// The emailed code and a new password, which either opens an account or gets back into one.
+    private func codeStep(isNew: Bool) -> some View {
+        VStack(spacing: Spacing.lg) {
+            VStack(alignment: .leading, spacing: Spacing.sm) {
+                Text("Check your email")
+                    .font(.system(size: 30, weight: .semibold, design: .serif))
+                    .accessibilityAddTraits(.isHeader)
+                Text("We’ve sent an 8-digit code to \(trimmedEmail). It expires in 10 minutes.")
+                    .storText(15)
+                    .fixedSize(horizontal: false, vertical: true)
+                glowButton("Send a new code") { await sendCode(isNew: isNew) }
+            }
+            .foregroundStyle(onGlow)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            AuthField(label: "Code", labelColor: onGlow.opacity(0.75), text: $code, keyboard: .numberPad, content: .oneTimeCode)
+                .onChange(of: code) { code = String(code.filter(\.isNumber).prefix(8)) }
+            AuthField(label: "New password, 8 characters or more", labelColor: onGlow.opacity(0.75), text: $password, isSecure: true,
+                      content: .newPassword)
+            let ready = code.count == 8 && password.count >= 8 && !appState.isAuthenticating
+            PrimaryButton(title: appState.isAuthenticating ? "One moment…" : isNew ? "Create account" : "Save and sign in") {
                 Task {
                     if isNew {
-                        await appState.signUp(email: trimmedEmail, password: password)
+                        await appState.signUp(email: trimmedEmail, code: code, password: password)
                     } else {
-                        await appState.signIn(email: trimmedEmail, password: password)
+                        await appState.resetPassword(email: trimmedEmail, code: code, password: password)
                     }
                 }
             }
             .disabled(!ready)
             .opacity(ready ? 1 : 0.5)
         }
+    }
+
+    /// Sits above the fields, where the backdrop stays dark enough to read with or without the keyboard.
+    private func glowButton(_ title: String, action: @escaping () async -> Void) -> some View {
+        Button(title) { Task { await action() } }
+            .storText(15, weight: .semibold)
+            .underline()
+            .foregroundStyle(onGlow)
+            .frame(minHeight: 44)
+            .disabled(appState.isAuthenticating)
     }
 
     private func providerStep(_ method: SignInMethod) -> some View {
@@ -138,6 +206,7 @@ struct AuthView: View {
         if let target = backTarget {
             Button {
                 password = ""
+                code = ""
                 go(target)
             } label: {
                 Image(systemName: "chevron.left")
@@ -156,17 +225,27 @@ struct AuthView: View {
         switch step {
         case .choose: nil
         case .email: .choose
-        case .password, .provider: .email
+        case .password, .provider, .code(isNew: true): .email
+        case .code(isNew: false): .password
         }
     }
 
     private func checkEmail() async {
         switch await appState.lookUpEmail(trimmedEmail) {
-        case .new: go(.password(isNew: true))
-        case .existing(.password): go(.password(isNew: false))
+        case .new: await sendCode(isNew: true)
+        case .existing(.password): go(.password)
         case .existing(let method): go(.provider(method))
         case nil: break
         }
+    }
+
+    private func sendCode(isNew: Bool) async {
+        guard await appState.requestCode(for: trimmedEmail, isNew: isNew) else { return }
+        let notice = appState.authError
+        password = ""
+        code = ""
+        go(.code(isNew: isNew))
+        appState.authError = notice
     }
 
     private func go(_ next: Step) {

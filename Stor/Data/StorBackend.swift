@@ -50,7 +50,10 @@ enum BackendError: Error, Equatable {
 /// Everything the app needs from a server. Contract: specs/api-contract.md.
 protocol StorBackend: Sendable {
     func signIn(email: String, password: String) async throws -> AuthSession
-    func signUp(email: String, password: String) async throws -> AuthSession
+    func requestSignUpCode(email: String) async throws
+    func signUp(email: String, code: String, password: String) async throws -> AuthSession
+    func requestPasswordReset(email: String) async throws
+    func resetPassword(email: String, code: String, password: String) async throws -> AuthSession
     func signIn(provider: SignInMethod, idToken: String) async throws -> AuthSession
     func lookUpEmail(_ email: String) async throws -> EmailAccount
     func signOut() async throws
@@ -86,8 +89,13 @@ struct LocalBackend: StorBackend {
     func signIn(email: String, password: String) async throws -> AuthSession {
         AuthSession(email: email, hasCompletedSetup: true, method: .password)
     }
-    func signUp(email: String, password: String) async throws -> AuthSession {
+    func requestSignUpCode(email: String) async throws {}
+    func signUp(email: String, code: String, password: String) async throws -> AuthSession {
         AuthSession(email: email, hasCompletedSetup: false, method: .password)
+    }
+    func requestPasswordReset(email: String) async throws {}
+    func resetPassword(email: String, code: String, password: String) async throws -> AuthSession {
+        AuthSession(email: email, hasCompletedSetup: true, method: .password)
     }
     func signIn(provider: SignInMethod, idToken: String) async throws -> AuthSession {
         AuthSession(email: "you@example.com", hasCompletedSetup: false, method: provider)
@@ -124,7 +132,8 @@ enum BackendConfig {
 
     static let serverURL = URL(string: "https://stor-api-nine.vercel.app")!
 
-    /// Debug builds stay off the real server: they take `-useFixtures` or a `STOR_API_URL` environment variable.
+    /// Debug builds in the simulator stay off the real server, and take `-useFixtures` or a `STOR_API_URL` environment
+    /// variable. On a real phone they use it, because an offline build looks the same but keeps nothing.
     static func live() -> any StorBackend {
         #if DEBUG
         let process = ProcessInfo.processInfo
@@ -134,6 +143,8 @@ enum BackendConfig {
         if let url = process.environment["STOR_API_URL"].flatMap(URL.init(string:)) {
             return HTTPBackend(baseURL: url)
         }
+        #endif
+        #if DEBUG && targetEnvironment(simulator)
         return LocalBackend()
         #else
         return HTTPBackend(baseURL: serverURL)

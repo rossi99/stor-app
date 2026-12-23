@@ -266,7 +266,7 @@ struct ModelRegressionTests {
         let joinError = await empty.joinHousehold(code: "ABCD-EFGH")
         expect(joinError == BackendError.notFound.message, "Offline, a join explains why it failed")
 
-        await empty.signUp(email: "a@b.c", password: "password1")
+        await empty.signUp(email: "a@b.c", code: "12345678", password: "password1")
         empty.saveGoal(GoalDraft(name: "Car", target: "10", monthly: "1"))
         empty.selectedTab = .goals
         empty.feedFilter = .you
@@ -468,6 +468,30 @@ struct ModelRegressionTests {
         expect(tooSoon == BackendError.tooManyAttempts.message, "Asking for a code again too soon says to wait")
         let noEmail = await AppState(backend: OfflineBackend(failure: .server(503))).requestDeletionCode()
         expect(noEmail?.contains("can’t send emails") == true, "A server with no email says so")
+        let noMail = AppState(backend: OfflineBackend(failure: .server(503)))
+        let asked = await noMail.requestCode(for: "a@b.c", isNew: false)
+        expect(!asked && noMail.authError?.contains("can’t send emails") == true, "A reset with no mail server says so")
+        let hasty = AppState(backend: OfflineBackend(failure: .tooManyAttempts))
+        let stillOut = await hasty.requestCode(for: "a@b.c", isNew: true)
+        expect(stillOut && hasty.authError?.contains("sent recently") == true, "Asking too soon still lets the last code be entered")
+        let badCode = AppState(backend: OfflineBackend(failure: .invalidCredentials))
+        await badCode.resetPassword(email: "a@b.c", code: "1", password: "password1")
+        expect(badCode.authError?.contains("code isn’t right") == true && !badCode.isAuthenticated, "A wrong code isn't blamed on the password")
+        await badCode.restoreSession()
+        expect(!badCode.restoreFailed, "A refused session goes back to sign-in")
+        let unreachable = AppState(backend: OfflineBackend(failure: .server(500)))
+        await unreachable.restoreSession()
+        expect(unreachable.restoreFailed && !unreachable.isAuthenticated, "Not reaching the server isn't being signed out")
+        unreachable.signOut()
+        expect(!unreachable.restoreFailed, "Signing out leaves the retry screen")
+
+        for (name, hasBills, step) in [("", false, 0), ("", true, 1), ("Ana", false, 2), ("Ana", true, 3)] {
+            var saved = HouseholdSnapshot.empty
+            saved.members = [HouseholdMember(ledger: .you, name: name, initials: "", role: "owner", netPay: 0)]
+            let resumed = AppState(backend: LocalBackend(snapshot: saved, plan: hasBills ? MockData.plan : nil))
+            await resumed.signUp(email: "a@b.c", code: "12345678", password: "password1")
+            expect(!resumed.hasCompletedSetup && resumed.onboardingStep == step, "Interrupted setup resumes at step \(step)")
+        }
         let sent = await AppState().requestDeletionCode()
         expect(sent == nil, "A code that goes out reports no error")
         let local = AppState()
@@ -480,7 +504,7 @@ struct ModelRegressionTests {
         expect(local.signInMethod == .password, "Signing out forgets the sign-in method")
         await local.restoreSession()
         expect(!local.isAuthenticated && !local.isRestoring, "Nothing saved means signing in")
-        await local.signUp(email: "a@b.c", password: "password1")
+        await local.signUp(email: "a@b.c", code: "12345678", password: "password1")
         expect(local.isAuthenticated && !local.hasCompletedSetup && local.loadState == .loaded, "Sign-up continues into setup")
 
         let configuration = URLSessionConfiguration.ephemeral
@@ -610,6 +634,20 @@ struct ModelRegressionTests {
         try! await http.deleteAccount(DeletionProof(password: "secret"))
         let deleteBody = try! JSONSerialization.jsonObject(with: bodies["DELETE /v1/auth/account"]!) as! [String: Any]
         expect(deleteBody as? [String: String] == ["password": "secret"] && tokens.token == nil, "Deleting sends only the password and forgets the token")
+        try! await http.requestSignUpCode(email: "a@b.c")
+        expect(StubProtocol.last?.url?.path == "/v1/auth/sign-up/code", "A sign-up code is asked for before the account exists")
+        try! await http.requestPasswordReset(email: "a@b.c")
+        let resetAsk = try! JSONSerialization.jsonObject(with: bodies["POST /v1/auth/password/code"]!) as! [String: String]
+        expect(resetAsk == ["email": "a@b.c"], "A password reset is asked for by email")
+        StubProtocol.body = Data(#"{"email":"a@b.c","hasCompletedSetup":true,"token":"new","method":"password"}"#.utf8)
+        _ = try! await http.resetPassword(email: "a@b.c", code: "12345678", password: "password2")
+        let resetBody = try! JSONSerialization.jsonObject(with: bodies["POST /v1/auth/password"]!) as! [String: String]
+        expect(resetBody == ["email": "a@b.c", "code": "12345678", "password": "password2"] && tokens.token == "new",
+               "Resetting sends the code and new password, and keeps the new session")
+        _ = try! await http.signUp(email: "a@b.c", code: "12345678", password: "password1")
+        let signUpBody = try! JSONSerialization.jsonObject(with: bodies["POST /v1/auth/sign-up"]!) as! [String: String]
+        expect(signUpBody == ["email": "a@b.c", "code": "12345678", "password": "password1"], "Sign-up proves the email with its code")
+        try! await http.signOut()
         for (reply, expected) in [("none", EmailAccount.new), ("password", .existing(.password)), ("google", .existing(.google))] {
             StubProtocol.body = Data(#"{"method":"\#(reply)"}"#.utf8)
             let account = try! await http.lookUpEmail("a@b.c")
@@ -680,7 +718,10 @@ struct OfflineBackend: StorBackend {
         try await server.reach(String(call.prefix { $0 != "(" }))
     }
     func signIn(email: String, password: String) async throws -> AuthSession { try await reach(); return AuthSession(email: email, hasCompletedSetup: true, method: .password) }
-    func signUp(email: String, password: String) async throws -> AuthSession { throw failure }
+    func requestSignUpCode(email: String) async throws { throw failure }
+    func signUp(email: String, code: String, password: String) async throws -> AuthSession { throw failure }
+    func requestPasswordReset(email: String) async throws { throw failure }
+    func resetPassword(email: String, code: String, password: String) async throws -> AuthSession { throw failure }
     func signIn(provider: SignInMethod, idToken: String) async throws -> AuthSession { throw failure }
     func lookUpEmail(_ email: String) async throws -> EmailAccount { throw failure }
     func loadHousehold() async throws -> HouseholdSnapshot {

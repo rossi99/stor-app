@@ -79,7 +79,7 @@ struct AddSpendSheet: View {
                         Text("Paid from").storText(15, weight: .medium)
                         Menu {
                             Picker("Paid from", selection: $state.draft.ledger) {
-                                ForEach(appState.ledgers) { ledger in
+                                ForEach(appState.spendableLedgers) { ledger in
                                     Text(accountName(ledger)).tag(ledger)
                                 }
                             }
